@@ -4,6 +4,7 @@ import { DataSource } from 'typeorm';
 import { StockMovementType, AvailabilityStatus, ItemCondition, UserRole } from '../src/common/enums';
 import { ConsumableStock } from '../src/inventory/entities/consumable-stock.entity';
 import { InventoryUnit } from '../src/inventory/entities/inventory-unit.entity';
+import { RepairRecord } from '../src/repairs/entities/repair-record.entity';
 import { StockMovement } from '../src/stock/entities/stock-movement.entity';
 import { createTestApp, loginAs, resetDatabase, seedUser } from './utils/test-app';
 
@@ -87,12 +88,71 @@ describe('Inventory (e2e)', () => {
       await as(sapras, http().patch(`/inventory-units/${unitId}`)).send({ availabilityStatus: 'BOOKED' }).expect(400);
     });
 
-    it('condition dan availability independen (PERLU_DIPERBAIKI + REPAIR)', async () => {
-      const res = await as(sapras, http().patch(`/inventory-units/${unitId}`)).send({ currentCondition: 'PERLU_DIPERBAIKI', availabilityStatus: 'REPAIR' }).expect(200);
-      expect(res.body).toMatchObject({ currentCondition: 'PERLU_DIPERBAIKI', availabilityStatus: 'REPAIR' });
-      const only = await as(sapras, http().patch(`/inventory-units/${unitId}`)).send({ currentCondition: 'LAYAK_PAKAI' }).expect(200);
-      expect(only.body.availabilityStatus).toBe('REPAIR'); // tidak ikut berubah
-      await as(sapras, http().patch(`/inventory-units/${unitId}`)).send({ availabilityStatus: 'AVAILABLE' }).expect(200);
+    it('kondisi dan status yang tidak konsisten ditolak saat membuat unit', async () => {
+      await as(sapras, http().post('/inventory-units')).send(unit({
+        inventoryCode: 'A8', barcode: 'B8', availabilityStatus: 'REPAIR',
+      })).expect(409);
+      await as(sapras, http().post('/inventory-units')).send(unit({
+        inventoryCode: 'A9', barcode: 'B9',
+        currentCondition: 'PERLU_DIPERBAIKI', availabilityStatus: 'AVAILABLE',
+      })).expect(409);
+      const ok = await as(sapras, http().post('/inventory-units')).send(unit({
+        inventoryCode: 'A10', barcode: 'B10',
+        currentCondition: 'PERLU_DIPERBAIKI', availabilityStatus: 'REPAIR',
+      })).expect(201);
+      expect(ok.body).toMatchObject({
+        currentCondition: 'PERLU_DIPERBAIKI',
+        availabilityStatus: 'REPAIR',
+      });
+    });
+
+    it('kondisi non-layak otomatis tersinkron ke status REPAIR dan hanya bisa ditutup lewat workflow repair', async () => {
+      const res = await as(sapras, http().patch(`/inventory-units/${unitId}`))
+        .send({ currentCondition: 'PERLU_DIPERBAIKI' })
+        .expect(200);
+      expect(res.body).toMatchObject({
+        currentCondition: 'PERLU_DIPERBAIKI',
+        availabilityStatus: 'REPAIR',
+      });
+
+      // PATCH kondisi PERLU_DIPERBAIKI membuat antrean repair agar tidak ada
+      // unit REPAIR tanpa riwayat perbaikan.
+      const repairs = await as(
+        sapras,
+        http().get(`/repairs?inventoryUnitId=${unitId}`),
+      ).expect(200);
+      const active = repairs.body.data.find(
+        (r: { repairStatus: string }) =>
+          r.repairStatus === 'MENUNGGU_PERBAIKAN' ||
+          r.repairStatus === 'SEDANG_DIPERBAIKI',
+      );
+      expect(active).toBeDefined();
+
+      // Mengubah kondisi kembali ke LAYAK_PAKAI secara manual ditolak selama
+      // perbaikan masih aktif; gunakan endpoint complete.
+      const conflict = await as(
+        sapras,
+        http().patch(`/inventory-units/${unitId}`),
+      )
+        .send({ currentCondition: 'LAYAK_PAKAI' })
+        .expect(409);
+      expect(conflict.body.code).toBe('ACTIVE_REPAIR_EXISTS');
+
+      await as(sapras, http().post(`/repairs/${active.id}/start`))
+        .send({})
+        .expect(200);
+      await as(sapras, http().post(`/repairs/${active.id}/complete`))
+        .send({})
+        .expect(200);
+
+      const after = await as(
+        admin,
+        http().get(`/inventory-units/${unitId}`),
+      ).expect(200);
+      expect(after.body).toMatchObject({
+        currentCondition: 'LAYAK_PAKAI',
+        availabilityStatus: 'AVAILABLE',
+      });
     });
 
     it('update: itemType tidak bisa dipindah; duplikat barcode 409; kode milik sendiri OK', async () => {
@@ -160,6 +220,203 @@ describe('Inventory (e2e)', () => {
       await as(admin, http().patch(`/inventory-units/${unitId}`)).send({ notes: 'x' }).expect(403);
       await as(siswa, http().get('/inventory-units')).expect(403);
       await http().get('/inventory-units').expect(401);
+    });
+  });
+
+  describe('inventory unit barcode & delete', () => {
+    let deleteTypeId: string;
+    const window = {
+      startAt: '2027-01-01T08:00:00.000Z',
+      endAt: '2027-01-01T10:00:00.000Z',
+    };
+
+    const createAuto = (code: string) =>
+      as(sapras, http().post('/inventory-units')).send({
+        itemTypeId: deleteTypeId,
+        locationId,
+        inventoryCode: code,
+        barcodeMode: 'AUTO',
+      });
+
+    const createManual = (code: string, barcode: string) =>
+      as(sapras, http().post('/inventory-units')).send({
+        itemTypeId: deleteTypeId,
+        locationId,
+        inventoryCode: code,
+        barcode,
+        barcodeMode: 'MANUAL',
+      });
+
+    const availability = () =>
+      as(
+        admin,
+        http().get(
+          `/item-types/${deleteTypeId}/availability?startAt=${window.startAt}&endAt=${window.endAt}`,
+        ),
+      ).expect(200);
+
+    beforeAll(async () => {
+      const type = await as(admin, http().post('/item-types')).send({
+        categoryId,
+        name: 'Laptop Uji Hapus',
+        itemClass: 'PER_UNIT',
+        unitName: 'unit',
+      });
+      expect(type.status).toBe(201);
+      deleteTypeId = type.body.id;
+    });
+
+    it('mode AUTO: barcode dibuat backend, unik, dan tidak duplikat saat dibuat bersamaan', async () => {
+      const [first, second] = await Promise.all([
+        createAuto('DEL-AUTO-1'),
+        createAuto('DEL-AUTO-2'),
+      ]);
+
+      expect(first.status).toBe(201);
+      expect(second.status).toBe(201);
+      expect(first.body.barcode).toMatch(/^BC-[A-Z0-9]+-[A-F0-9]{8}$/);
+      expect(second.body.barcode).toMatch(/^BC-[A-Z0-9]+-[A-F0-9]{8}$/);
+      expect(first.body.barcode).not.toBe(second.body.barcode);
+      // Label barcode dari backend harus bisa ditemukan kembali oleh proses
+      // pencarian yang dipakai alur scan/manual lookup.
+      const found = await as(
+        admin,
+        http().get(`/inventory-units?search=${encodeURIComponent(first.body.barcode)}`),
+      ).expect(200);
+      expect(found.body.data.map((u: { id: string }) => u.id)).toContain(first.body.id);
+    });
+
+    it('mode MANUAL: barcode yang dikirim disimpan; duplikat dan format salah ditolak', async () => {
+      const created = await createManual('DEL-MAN-1', 'BC-DEL-MANUAL-1');
+      expect(created.status).toBe(201);
+      expect(created.body.barcode).toBe('BC-DEL-MANUAL-1');
+
+      const duplicate = await createManual('DEL-MAN-2', 'BC-DEL-MANUAL-1');
+      expect(duplicate.status).toBe(409);
+      expect(JSON.stringify(duplicate.body)).toContain('Barcode');
+
+      await as(sapras, http().post('/inventory-units')).send({
+        itemTypeId: deleteTypeId,
+        locationId,
+        inventoryCode: 'DEL-MAN-3',
+        barcodeMode: 'MANUAL',
+      }).expect(400);
+
+      await createManual('DEL-MAN-4', 'BC MANUAL').expect(400);
+      await createManual('DEL-MAN-5', 'BC/MANUAL').expect(400);
+    });
+
+    it('edit unit mempertahankan barcode kecuali pengguna meminta regenerate', async () => {
+      const created = await createAuto('DEL-EDIT-1');
+      expect(created.status).toBe(201);
+      const original = created.body.barcode;
+
+      const patched = await as(
+        sapras,
+        http().patch(`/inventory-units/${created.body.id}`),
+      ).send({ notes: 'catatan baru' }).expect(200);
+      expect(patched.body.barcode).toBe(original);
+
+      const regenerated = await as(
+        sapras,
+        http().patch(`/inventory-units/${created.body.id}`),
+      ).send({ barcodeMode: 'AUTO' }).expect(200);
+      expect(regenerated.body.barcode).not.toBe(original);
+      expect(regenerated.body.barcode).toMatch(/^BC-[A-Z0-9]+-[A-F0-9]{8}$/);
+    });
+
+    it('unit tanpa riwayat dihapus permanen dan hilang dari katalog', async () => {
+      const created = await createManual('DEL-HARD-1', 'BC-DEL-HARD-1');
+      const id = created.body.id;
+
+      const deleted = await as(
+        sapras,
+        http().delete(`/inventory-units/${id}`),
+      ).expect(200);
+      expect(deleted.body).toMatchObject({ id, mode: 'HARD' });
+
+      expect(await ds.getRepository(InventoryUnit).findOneBy({ id })).toBeNull();
+      await as(admin, http().get(`/inventory-units/${id}`)).expect(404);
+      const list = await as(admin, http().get('/inventory-units?search=DEL-HARD-1')).expect(200);
+      expect(list.body.data).toHaveLength(0);
+    });
+
+    it('unit bersejarah hanya diarsipkan; repair record tetap ada dan unit hilang dari katalog', async () => {
+      const created = await createAuto('DEL-SOFT-1');
+      const id = created.body.id;
+
+      // Menandai perlu diperbaiki membuat repair record (riwayat).
+      await as(sapras, http().patch(`/inventory-units/${id}`))
+        .send({ currentCondition: 'PERLU_DIPERBAIKI' })
+        .expect(200);
+      expect(
+        await ds.getRepository(RepairRecord).count({ where: { inventoryUnitId: id } }),
+      ).toBe(1);
+
+      const deleted = await as(
+        sapras,
+        http().delete(`/inventory-units/${id}`),
+      ).expect(200);
+      expect(deleted.body).toMatchObject({ id, mode: 'SOFT' });
+
+      const row = await ds.getRepository(InventoryUnit).findOneBy({ id });
+      expect(row).not.toBeNull();
+      expect(row!.deletedAt).toBeInstanceOf(Date);
+      expect(
+        await ds.getRepository(RepairRecord).count({ where: { inventoryUnitId: id } }),
+      ).toBe(1);
+
+      await as(admin, http().get(`/inventory-units/${id}`)).expect(404);
+      const list = await as(admin, http().get('/inventory-units?search=DEL-SOFT-1')).expect(200);
+      expect(list.body.data).toHaveLength(0);
+    });
+
+    it('unit BOOKED/BORROWED tidak dapat dihapus (409) dan barisnya tetap ada', async () => {
+      const created = await createAuto('DEL-BUSY-1');
+      const id = created.body.id;
+
+      for (const status of ['BORROWED', 'BOOKED']) {
+        await ds.query(
+          `UPDATE inventory_units SET availability_status = $1 WHERE id = $2`,
+          [status, id],
+        );
+        const res = await as(
+          sapras,
+          http().delete(`/inventory-units/${id}`),
+        ).expect(409);
+        expect(res.body.code).toBe('UNIT_IN_USE');
+        expect(await ds.getRepository(InventoryUnit).findOneBy({ id })).not.toBeNull();
+      }
+    });
+
+    it('unit yang dihapus tidak lagi dihitung tersedia untuk peminjaman', async () => {
+      const before = (await availability()).body;
+      const created = await createAuto('DEL-AVAIL-1');
+      expect(created.status).toBe(201);
+      const afterCreate = (await availability()).body;
+      expect(afterCreate.totalUnits).toBe(before.totalUnits + 1);
+      expect(afterCreate.usableUnits).toBe(before.usableUnits + 1);
+
+      await as(sapras, http().delete(`/inventory-units/${created.body.id}`)).expect(200);
+      const afterDelete = (await availability()).body;
+      expect(afterDelete.totalUnits).toBe(before.totalUnits);
+      expect(afterDelete.usableUnits).toBe(before.usableUnits);
+      expect(afterDelete.available).toBe(before.available);
+    });
+
+    it('hanya SAPRAS yang boleh menghapus; ADMIN dan SISWA ditolak', async () => {
+      const created = await createAuto('DEL-RBAC-1');
+      const id = created.body.id;
+      await as(admin, http().delete(`/inventory-units/${id}`)).expect(403);
+      await as(siswa, http().delete(`/inventory-units/${id}`)).expect(403);
+      await as(sapras, http().delete(`/inventory-units/${id}`)).expect(200);
+    });
+
+    it('menghapus unit yang sama dua kali menghasilkan 404', async () => {
+      const created = await createAuto('DEL-TWICE-1');
+      const id = created.body.id;
+      await as(sapras, http().delete(`/inventory-units/${id}`)).expect(200);
+      await as(sapras, http().delete(`/inventory-units/${id}`)).expect(404);
     });
   });
 
@@ -285,6 +542,175 @@ describe('Inventory (e2e)', () => {
       });
       expect(movements).toHaveLength(1);
       expect(movements[0]).toMatchObject({ type: StockMovementType.STOCK_IN, quantity: 0 });
+    });
+
+    describe('manual stock adjustment', () => {
+      let adjustStockId: string;
+      let adjustStockTypeId: string;
+
+      beforeAll(async () => {
+        const type = await as(admin, http().post('/item-types')).send({
+          categoryId, name: 'Kertas HVS', itemClass: 'CONSUMABLE', unitName: 'rim',
+        }).expect(201);
+        adjustStockTypeId = type.body.id;
+
+        const created = await as(sapras, http().post('/consumable-stocks')).send({
+          itemTypeId: adjustStockTypeId, currentStock: 190, minimumStock: 10,
+        }).expect(201);
+        adjustStockId = created.body.id;
+      });
+
+      it('SAPRAS menambah stok 190 + 10 = 200 dan mencatat STOCK_IN manual', async () => {
+        const res = await as(
+          sapras,
+          http().post(`/consumable-stocks/${adjustStockId}/stock-in`),
+        )
+          .send({ quantity: 10, notes: 'Restock gudang' })
+          .expect(200);
+
+        expect(res.body).toMatchObject({
+          id: adjustStockId,
+          currentStock: 200,
+          minimumStock: 10,
+        });
+
+        const movement = await ds.getRepository(StockMovement).findOneOrFail({
+          where: {
+            consumableStockId: adjustStockId,
+            type: StockMovementType.STOCK_IN,
+            quantity: 10,
+          },
+        });
+        expect(movement).toMatchObject({
+          referenceId: null,
+          notes: 'Restock gudang',
+          createdBy: saprasId,
+        });
+      });
+
+      it('SAPRAS mengurangi stok 200 - 5 = 195 dan mencatat STOCK_OUT manual', async () => {
+        const res = await as(
+          sapras,
+          http().post(`/consumable-stocks/${adjustStockId}/stock-out`),
+        )
+          .send({ quantity: 5, notes: 'Pemakaian praktikum' })
+          .expect(200);
+
+        expect(res.body.currentStock).toBe(195);
+
+        const movement = await ds.getRepository(StockMovement).findOneOrFail({
+          where: {
+            consumableStockId: adjustStockId,
+            type: StockMovementType.STOCK_OUT,
+            quantity: 5,
+          },
+        });
+        // Manual adjustment tidak punya reference dokumen; berbeda dari handover.
+        expect(movement.referenceId).toBeNull();
+        expect(movement.notes).toBe('Pemakaian praktikum');
+      });
+
+      it('stok keluar melebihi stok ditolak (409) tanpa mengubah stok', async () => {
+        const res = await as(
+          sapras,
+          http().post(`/consumable-stocks/${adjustStockId}/stock-out`),
+        )
+          .send({ quantity: 999 })
+          .expect(409);
+
+        expect(res.body.code).toBe('INSUFFICIENT_STOCK');
+        const after = await as(
+          admin,
+          http().get(`/consumable-stocks/${adjustStockId}`),
+        ).expect(200);
+        expect(after.body.currentStock).toBe(195);
+      });
+
+      it('jumlah nol, negatif, pecahan, string, atau field asing ditolak (400)', async () => {
+        const postIn = (body: object) =>
+          as(sapras, http().post(`/consumable-stocks/${adjustStockId}/stock-in`)).send(body);
+        const postOut = (body: object) =>
+          as(sapras, http().post(`/consumable-stocks/${adjustStockId}/stock-out`)).send(body);
+
+        await postIn({ quantity: 0 }).expect(400);
+        await postIn({ quantity: -1 }).expect(400);
+        await postIn({ quantity: 1.5 }).expect(400);
+        await postIn({ quantity: '10' }).expect(400);
+        await postOut({ quantity: 0 }).expect(400);
+        await postIn({ quantity: 1, currentStock: 999 }).expect(400);
+        await postOut({ quantity: 1, createdBy: 'user-lain' }).expect(400);
+        await postIn({ quantity: 1, notes: 'x'.repeat(501) }).expect(400);
+      });
+
+      it('hanya SAPRAS yang boleh menyesuaikan stok', async () => {
+        const body = { quantity: 1 };
+        await as(
+          admin,
+          http().post(`/consumable-stocks/${adjustStockId}/stock-in`),
+        ).send(body).expect(403);
+        await as(
+          siswa,
+          http().post(`/consumable-stocks/${adjustStockId}/stock-out`),
+        ).send(body).expect(403);
+        await http()
+          .post(`/consumable-stocks/${adjustStockId}/stock-in`)
+          .send(body)
+          .expect(401);
+      });
+
+      it('GET tetap menampilkan stok terbaru setelah penyesuaian', async () => {
+        const list = await as(admin, http().get('/consumable-stocks?search=Kertas')).expect(200);
+        const row = list.body.data.find((s: { id: string }) => s.id === adjustStockId);
+        expect(row.currentStock).toBe(195);
+      });
+
+      it('riwayat stok berisi stok awal, stok masuk, dan stok keluar manual', async () => {
+        const res = await as(
+          admin,
+          http().get(`/consumable-stocks/${adjustStockId}/movements?limit=50`),
+        ).expect(200);
+
+        expect(res.body.meta.total).toBe(3);
+        const movements = res.body.data as Array<{
+          type: string; quantity: number; referenceId: string | null;
+        }>;
+        expect(movements).toHaveLength(3);
+        expect(movements).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: StockMovementType.STOCK_IN,
+              quantity: 190,
+              referenceId: null,
+            }),
+            expect.objectContaining({
+              type: StockMovementType.STOCK_IN,
+              quantity: 10,
+              referenceId: null,
+            }),
+            expect.objectContaining({
+              type: StockMovementType.STOCK_OUT,
+              quantity: 5,
+              referenceId: null,
+            }),
+          ]),
+        );
+
+        await as(
+          siswa,
+          http().get(`/consumable-stocks/${adjustStockId}/movements`),
+        ).expect(403);
+      });
+
+      it('PATCH minimumStock tetap tidak mengubah currentStock', async () => {
+        await as(sapras, http().patch(`/consumable-stocks/${adjustStockId}`))
+          .send({ minimumStock: 50 })
+          .expect(200);
+        const after = await as(
+          admin,
+          http().get(`/consumable-stocks/${adjustStockId}`),
+        ).expect(200);
+        expect(after.body).toMatchObject({ currentStock: 195, minimumStock: 50 });
+      });
     });
   });
 });

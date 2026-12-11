@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Brackets, DataSource, EntityManager, SelectQueryBuilder } from 'typeorm';
+import { Brackets, DataSource, EntityManager, IsNull, SelectQueryBuilder } from 'typeorm';
 import { BorrowRequestStatus, ItemClass, ItemCondition } from '../common/enums';
 import { ConsumableStock } from '../inventory/entities/consumable-stock.entity';
 import { InventoryUnit } from '../inventory/entities/inventory-unit.entity';
@@ -52,7 +52,8 @@ export class AvailabilityService {
       .createQueryBuilder(InventoryUnit, 'u')
       .where('u.itemTypeId = :itemTypeId', { itemTypeId })
       .andWhere('u.currentCondition = :ok', { ok: ItemCondition.LAYAK_PAKAI })
-      .andWhere('u.availabilityStatus NOT IN (:...unusable)', { unusable: UNUSABLE_AVAILABILITY });
+      .andWhere('u.availabilityStatus NOT IN (:...unusable)', { unusable: UNUSABLE_AVAILABILITY })
+      .andWhere('u.deletedAt IS NULL');
   }
 
   /**
@@ -106,7 +107,9 @@ export class AvailabilityService {
       throw new BadRequestException('startAt dan endAt wajib diisi untuk barang PER_UNIT');
     }
 
-    const totalUnits = await manager.count(InventoryUnit, { where: { itemTypeId } });
+    const totalUnits = await manager.count(InventoryUnit, {
+      where: { itemTypeId, deletedAt: IsNull() },
+    });
     const usableUnits = await this.usableUnitsQuery(manager, itemTypeId).getCount();
 
     // Booking fisik aktif pada unit yang masih usable dan overlap dengan window.
@@ -119,6 +122,7 @@ export class AvailabilityService {
       .where('u.itemTypeId = :itemTypeId', { itemTypeId })
       .andWhere('u.currentCondition = :ok', { ok: ItemCondition.LAYAK_PAKAI })
       .andWhere('u.availabilityStatus NOT IN (:...unusable)', { unusable: UNUSABLE_AVAILABILITY })
+      .andWhere('u.deletedAt IS NULL')
       .andWhere('b.status IN (:...blocking)', { blocking: BLOCKING_BOOKING_STATUSES })
       .andWhere('b.startAt < :end AND b.endAt > :start', { start: window.startAt, end: window.endAt })
       .getMany();

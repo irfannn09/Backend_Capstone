@@ -13,6 +13,7 @@ import {
   AvailabilityStatus,
   BorrowRequestStatus,
   BookingStatus,
+  ItemClass,
   ItemCondition,
   RepairStatus,
 } from '../common/enums';
@@ -89,9 +90,17 @@ export class ReturnsService {
 
       const handoverItems = await manager.find(HandoverItem, {
         where: { handoverId: handover.id },
+        relations: { requestItem: { itemType: true } },
       });
+      const itemClassOf = (item: HandoverItem): ItemClass | undefined =>
+        item.requestItem?.itemType?.itemClass;
+
+      // Jenis barang ditentukan oleh itemClass dari master data, bukan dari
+      // inventoryUnitId saja. Hanya PER_UNIT yang memerlukan return fisik.
       const returnable = handoverItems.filter(
-        (item) => item.inventoryUnitId !== null,
+        (item) =>
+          itemClassOf(item) === ItemClass.PER_UNIT &&
+          item.inventoryUnitId !== null,
       );
       if (!returnable.length) {
         throw new BadRequestException({
@@ -107,6 +116,26 @@ export class ReturnsService {
         throw new BadRequestException({
           message: 'Setiap item handover hanya boleh dikembalikan sekali',
           code: 'DUPLICATE_RETURN_ITEM',
+        });
+      }
+
+      // Item CONSUMABLE milik handover ini tidak boleh dikirim sebagai return.
+      const handoverItemsById = new Map(
+        handoverItems.map((item) => [item.id, item]),
+      );
+      const consumablePayload = dto.items.filter((item) => {
+        const handoverItem = handoverItemsById.get(item.handoverItemId);
+        return (
+          handoverItem !== undefined &&
+          itemClassOf(handoverItem) === ItemClass.CONSUMABLE
+        );
+      });
+      if (consumablePayload.length) {
+        throw new BadRequestException({
+          message:
+            'Barang habis pakai (CONSUMABLE) tidak dapat dikembalikan sebagai barang per unit',
+          code: 'CONSUMABLE_NOT_RETURNABLE',
+          details: consumablePayload.map((item) => item.handoverItemId),
         });
       }
 
@@ -151,7 +180,7 @@ export class ReturnsService {
           where: { id: unitId },
           lock: { mode: 'pessimistic_write' },
         });
-        if (!unit) {
+        if (!unit || unit.deletedAt) {
           throw new NotFoundException(
             `Unit inventaris ${unitId} tidak ditemukan`,
           );

@@ -37,6 +37,11 @@ describe('Repair workflow (e2e)', () => {
     body: Record<string, unknown> = {},
   ) => as(token, http().post(`/repairs/${id}/${name}`)).send(body);
 
+  const createRepair = (
+    body: Record<string, unknown>,
+    token: string = tokens.sapras,
+  ) => as(token, http().post('/repairs')).send(body);
+
   const repairOf = (id: string) =>
     ds.getRepository(RepairRecord).findOneByOrFail({ id });
   const unitOf = () =>
@@ -260,6 +265,105 @@ describe('Repair workflow (e2e)', () => {
     expect((await repairOf(repair.id)).repairStatus).toBe(
       RepairStatus.SEDANG_DIPERBAIKI,
     );
+  });
+
+  // ================================================================= CREATE
+  it('SAPRAS mencatat kerusakan: repair MENUNGGU + unit PERLU_DIPERBAIKI/REPAIR', async () => {
+    await ds.query(
+      `UPDATE inventory_units
+         SET current_condition = 'LAYAK_PAKAI', availability_status = 'AVAILABLE'
+       WHERE id = $1`,
+      [unit.id],
+    );
+
+    const res = await createRepair({
+      inventoryUnitId: unit.id,
+      problemDescription: 'Keyboard tidak berfungsi',
+      repairNotes: 'Dilaporkan guru',
+    }).expect(201);
+
+    expect(res.body).toMatchObject({
+      inventoryUnitId: unit.id,
+      problemDescription: 'Keyboard tidak berfungsi',
+      repairStatus: RepairStatus.MENUNGGU_PERBAIKAN,
+      repairNotes: 'Dilaporkan guru',
+      handledBy: userIds.sapras,
+      completedAt: null,
+      inventoryUnit: {
+        id: unit.id,
+        currentCondition: ItemCondition.PERLU_DIPERBAIKI,
+        availabilityStatus: AvailabilityStatus.REPAIR,
+      },
+    });
+
+    const row = await unitOf();
+    expect(row.currentCondition).toBe(ItemCondition.PERLU_DIPERBAIKI);
+    expect(row.availabilityStatus).toBe(AvailabilityStatus.REPAIR);
+  });
+
+  it('repair aktif tidak boleh diduplikasi lewat POST /repairs', async () => {
+    await seedRepair(RepairStatus.MENUNGGU_PERBAIKAN);
+
+    const res = await createRepair({
+      inventoryUnitId: unit.id,
+      problemDescription: 'Kerusakan kedua',
+    }).expect(409);
+    expect(res.body.code).toBe('REPAIR_ALREADY_EXISTS');
+
+    const records = await ds.getRepository(RepairRecord).find();
+    expect(records).toHaveLength(1);
+  });
+
+  it('unit BOOKED/BORROWED tidak dapat dicatat untuk perbaikan', async () => {
+    await ds.query(
+      `UPDATE inventory_units
+         SET current_condition = 'LAYAK_PAKAI', availability_status = 'BORROWED'
+       WHERE id = $1`,
+      [unit.id],
+    );
+
+    const res = await createRepair({
+      inventoryUnitId: unit.id,
+      problemDescription: 'Rusak saat dipinjam',
+    }).expect(409);
+    expect(res.body.code).toBe('UNIT_NOT_IN_RACK');
+
+    const row = await unitOf();
+    expect(row.availabilityStatus).toBe(AvailabilityStatus.BORROWED);
+  });
+
+  it('POST /repairs memvalidasi input dan hanya untuk SAPRAS', async () => {
+    await http()
+      .post('/repairs')
+      .send({ inventoryUnitId: unit.id, problemDescription: 'x' })
+      .expect(401);
+    await createRepair(
+      { inventoryUnitId: unit.id, problemDescription: 'x' },
+      tokens.siswa,
+    ).expect(403);
+    await createRepair(
+      { inventoryUnitId: unit.id, problemDescription: 'x' },
+      tokens.guru,
+    ).expect(403);
+    await createRepair(
+      { inventoryUnitId: unit.id, problemDescription: 'x' },
+      tokens.admin,
+    ).expect(403);
+
+    await createRepair({ inventoryUnitId: unit.id }).expect(400);
+    await createRepair({
+      inventoryUnitId: 'bukan-uuid',
+      problemDescription: 'x',
+    }).expect(400);
+    await createRepair({
+      inventoryUnitId: unit.id,
+      problemDescription: '   ',
+    }).expect(400);
+    await createRepair({
+      inventoryUnitId: unit.id,
+      problemDescription: 'x',
+      repairStatus: RepairStatus.SELESAI_DIPERBAIKI,
+    }).expect(400);
   });
 
   // ================================================================== ROLE

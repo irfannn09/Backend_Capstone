@@ -15,9 +15,9 @@ Backend sistem inventaris & peminjaman barang sekolah (NestJS 11 · TypeScript �
 | Sprint 11 (STOCK_IN untuk initial consumable stock) | **COMPLETED** |
 | Sprint 12 (Repair Workflow & state transition) | **COMPLETED** |
 
-**Sudah ada:** autentikasi, user/profile, master data, inventory, consumable stock, `STOCK_IN` stok awal, borrow request multi-item, registrasi wajah, face verification (adapter), approval/reject, expiry 2 jam, no-show 30 menit, availability, assignment unit + booking, anti double booking, handover (unit + consumable), `STOCK_OUT`, return per unit, pencatatan repair, workflow repair (mulai/selesai/tidak dapat diperbaiki).
+**Sudah ada:** autentikasi, user/profile, master data, inventory, consumable stock, `STOCK_IN` stok awal, borrow request multi-item, registrasi wajah, face verification via FastAPI (multipart `/face/verify`), approval/reject, expiry 2 jam, no-show 30 menit, availability, assignment unit + booking, anti double booking, handover (unit + consumable), `STOCK_OUT`, return per unit, pencatatan repair, workflow repair (mulai/selesai/tidak dapat diperbaiki).
 
-**Belum ada (jangan dianggap tersedia):** notifikasi, business flow `ADJUSTMENT`, provider face/recognition asli, AI, chatbot.
+**Belum ada (jangan dianggap tersedia):** notifikasi, business flow `ADJUSTMENT`, AI, chatbot.
 
 ## 1. Install
 Prasyarat: Node.js 20+, PostgreSQL 14+ (Windows: installer dari postgresql.org, sertakan pgAdmin).
@@ -35,7 +35,7 @@ Salin `.env.example` menjadi `.env`, lalu isi:
 | `JWT_SECRET` | **Wajib**, min. 32 karakter acak. Buat: `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"` |
 | `JWT_EXPIRES_IN` | Masa berlaku token (default `8h`) |
 | `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | Akun admin awal (lihat langkah 4) |
-| `FACE_PROVIDER` / `FACE_SERVICE_URL` / `FACE_SERVICE_TOKEN` | Integrasi verifikasi wajah. `http` (default) memanggil service tim AI; `mock` HANYA untuk development (ditolak di production): berhasil bila `faceImage` diawali `MOCK_FACE_OK` |
+| `FACE_PROVIDER` / `FACE_SERVICE_URL` / `FACE_SERVICE_TOKEN` | Integrasi verifikasi wajah. `http` (default) memanggil FastAPI Stage 6 `POST /face/verify` (multipart: `image` + `faceTemplate`); `mock` HANYA untuk development (ditolak di production): berhasil bila `faceImage` diawali `MOCK_FACE_OK` |
 | `CORS_ORIGIN` | Origin Flutter Web (pisahkan koma). Kosong = semua origin (hanya development) |
 
 > `.env` berisi rahasia dan tidak boleh di-commit. Aplikasi menolak start jika `JWT_SECRET` kosong/kurang dari 32 karakter.
@@ -105,7 +105,7 @@ E2E memakai database **terpisah** `<DB_DATABASE>_test` (dibuat otomatis + di-mig
 - `/consumable-stocks`: `POST`, `GET` (`?itemTypeId&lowStock&search`), `GET /:id`, `PATCH /:id` (hanya `minimumStock`)
 
 **Operasional peminjaman (SAPRAS)**
-- `/handovers`: `POST` (`{ requestId, notes? }`), `GET /:id`
+- `/handovers`: `POST` (`{ requestId, notes? }`), `GET /:id`, `GET /request/:requestId` (detail handover per request; SAPRAS/ADMIN)
 - `/returns`: `POST` (`{ requestId, items: [{ handoverItemId, returnCondition, notes? }], notes? }`), `GET /:id`
 - `/repairs`: `POST /:id/start`, `POST /:id/complete`, `POST /:id/unrepairable` (body opsional `{ repairNotes? }`), `GET /:id`
 
@@ -210,7 +210,7 @@ Kondisi di bawah dijaga oleh `test/baseline.e2e-spec.ts` dan tidak boleh berubah
 - Pencatatan siapa yang approve/reject dan alasan penolakan belum ada (hanya log server).
 
 ### Gap yang diketahui (bukan blocker Pre-Sprint 9)
-- Endpoint registrasi wajah `POST /face/profile` sudah tersedia, tetapi **format `faceTemplate` masih menunggu kontrak final tim AI**. Backend memperlakukan nilai tersebut sebagai opaque `text` dan tidak menjalankan face recognition. Provider face asli belum ada; `FACE_PROVIDER=mock` hanya untuk development dan ditolak di production.
+- Endpoint registrasi wajah `POST /face/profile` sudah tersedia; `faceTemplate` diperlakukan sebagai opaque `text` dan diteruskan apa adanya ke FastAPI saat verifikasi. Provider HTTP sudah terintegrasi dengan FastAPI Stage 6 (`POST /face/verify`); threshold `0.01` masih provisional dan belum final untuk production. `FACE_PROVIDER=mock` hanya untuk development dan ditolak di production.
 - `npm audit` (produksi): 3 kerentanan moderat tersisa (`typeorm → glob/minimatch`) yang hanya selesai dengan TypeORM 1.x (perubahan major, belum diambil).
 - Util `common/utils/ownership.util.ts` belum dipakai modul mana pun.
 

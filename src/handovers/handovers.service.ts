@@ -214,7 +214,7 @@ export class HandoversService {
             where: { id: unitId },
             lock: { mode: 'pessimistic_write' },
           });
-          if (!unit) {
+          if (!unit || unit.deletedAt) {
             throw new NotFoundException(`Unit inventaris ${unitId} tidak ditemukan`);
           }
           units.set(unit.id, unit);
@@ -403,6 +403,29 @@ export class HandoversService {
     });
     if (!record) {
       throw new NotFoundException('Handover tidak ditemukan');
+    }
+    return HandoverResponseDto.from(record);
+  }
+
+  /**
+   * Detail handover berdasarkan request. Dipakai SAPRAS untuk mendapatkan
+   * `handoverItemId` sebelum mengirim return (POST /returns).
+   * Hanya membaca data; relasi dan aturan bisnis tidak berubah.
+   */
+  async findByRequestId(requestId: string): Promise<HandoverResponseDto> {
+    const record = await this.dataSource.manager.findOne(HandoverRecord, {
+      where: { requestId },
+      relations: {
+        items: {
+          inventoryUnit: true,
+          requestItem: { itemType: true },
+        },
+      },
+    });
+    if (!record) {
+      throw new NotFoundException(
+        'Handover untuk request peminjaman ini tidak ditemukan',
+      );
     }
     return HandoverResponseDto.from(record);
   }

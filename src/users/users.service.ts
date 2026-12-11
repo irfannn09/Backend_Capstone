@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, IsNull, Not, Repository } from 'typeorm';
 import { UserRole } from '../common/enums';
 import { Paginated, toPaginated } from '../common/dto/pagination-query.dto';
 import { AuthenticatedUser } from '../common/interfaces/authenticated-user.interface';
@@ -108,7 +108,8 @@ export class UsersService {
     const qb = this.users
       .createQueryBuilder('u')
       .leftJoinAndSelect('u.role', 'r')
-      .leftJoinAndSelect('u.profile', 'p');
+      .leftJoinAndSelect('u.profile', 'p')
+      .where('u.deletedAt IS NULL');
 
     if (query.role) qb.andWhere('r.name = :role', { role: query.role });
     if (query.isActive !== undefined) {
@@ -172,9 +173,28 @@ export class UsersService {
       throw new BadRequestException('Anda tidak dapat menonaktifkan akun Anda sendiri');
     }
     const user = await this.getEntity(id);
+    if (!isActive) await this.assertNotLastActiveAdmin(user, 'menonaktifkan');
     user.isActive = isActive;
     await this.users.save(user);
     return UserResponseDto.from(user);
+  }
+
+  /**
+   * Hapus akun secara soft delete: user tidak bisa login dan hilang dari
+   * User Management, tetapi baris user + seluruh riwayat transaksinya tetap ada.
+   */
+  async remove(id: string, actingUserId: string): Promise<void> {
+    if (id === actingUserId) {
+      throw new BadRequestException('Anda tidak dapat menghapus akun Anda sendiri');
+    }
+    const user = await this.getEntity(id);
+    await this.assertNotLastActiveAdmin(user, 'menghapus');
+
+    const result = await this.users.update(
+      { id, deletedAt: IsNull() },
+      { isActive: false, deletedAt: new Date() },
+    );
+    if (!result.affected) throw new NotFoundException('User tidak ditemukan');
   }
 
   async resetPassword(id: string, newPassword: string): Promise<UserResponseDto> {
@@ -188,7 +208,10 @@ export class UsersService {
   // ------------------------------------------------------- dipakai modul auth
   /** Untuk guard: null bila user tidak ada atau tidak aktif. */
   async findAuthUser(id: string): Promise<AuthenticatedUser | null> {
-    const user = await this.users.findOne({ where: { id }, relations: { role: true } });
+    const user = await this.users.findOne({
+      where: { id, deletedAt: IsNull() },
+      relations: { role: true },
+    });
     if (!user || !user.isActive) return null;
     return {
       userId: user.id,
@@ -212,17 +235,18 @@ export class UsersService {
       .leftJoinAndSelect('u.profile', 'p');
 
     if (id.includes('@')) {
-      qb.where('u.email = :email AND r.name IN (:...roles)', {
+      qb.where('(u.email = :email AND r.name IN (:...roles))', {
         email: id.toLowerCase(),
         roles: [UserRole.ADMIN, UserRole.SAPRAS],
       });
     } else {
-      qb.where('(p.nis = :id AND r.name = :siswa) OR (p.nik = :id AND r.name = :guru)', {
+      qb.where('((p.nis = :id AND r.name = :siswa) OR (p.nik = :id AND r.name = :guru))', {
         id,
         siswa: UserRole.SISWA,
         guru: UserRole.GURU,
       });
     }
+    qb.andWhere('u.deletedAt IS NULL');
     return qb.getOne();
   }
 
@@ -249,11 +273,29 @@ export class UsersService {
   /** Entity lengkap (role + profile). password_hash TIDAK ikut ter-select. */
   async getEntity(id: string): Promise<User> {
     const user = await this.users.findOne({
-      where: { id },
+      where: { id, deletedAt: IsNull() },
       relations: { role: true, profile: true },
     });
     if (!user) throw new NotFoundException('User tidak ditemukan');
     return user;
+  }
+
+  /** Cegah penghapusan/penonaktifan administrator aktif terakhir. */
+  private async assertNotLastActiveAdmin(user: User, action: string): Promise<void> {
+    if (user.role?.name !== UserRole.ADMIN) return;
+    const remaining = await this.users.count({
+      where: {
+        id: Not(user.id),
+        roleId: user.roleId,
+        isActive: true,
+        deletedAt: IsNull(),
+      },
+    });
+    if (remaining === 0) {
+      throw new BadRequestException(
+        `Tidak dapat ${action} administrator aktif terakhir`,
+      );
+    }
   }
 
   private pickProfileFields(src: ProfileFields): ProfileFields {

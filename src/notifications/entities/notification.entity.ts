@@ -35,6 +35,14 @@ export class Notification {
   @Column({ type: 'varchar', length: 50 })
   type: string;
 
+  /**
+   * Referensi opsional ke data terkait (mis. id borrow_requests untuk
+   * pengingat pengembalian). Tidak memakai FK agar notifikasi tetap generik.
+   */
+  @Index('IDX_notifications_reference')
+  @Column({ name: 'reference_id', type: 'uuid', nullable: true })
+  referenceId: string | null;
+
   @Column({ name: 'is_read', type: 'boolean', default: false })
   isRead: boolean;
 

@@ -139,6 +139,9 @@ export class BorrowRequestsService {
   /** Siswa/Guru: hanya miliknya. Sapras: semua. */
   async list(user: AuthenticatedUser, query: ListBorrowRequestsQueryDto): Promise<Paginated<BorrowRequestResponseDto>> {
     await this.expiry.expireOverdue();
+    if (query.itemClass) {
+      return this.listByItemClass(user, query, query.itemClass);
+    }
     const [rows, total] = await this.requests.findAndCount({
       where: {
         ...(user.role === UserRole.SAPRAS ? {} : { userId: user.userId }),
@@ -149,6 +152,50 @@ export class BorrowRequestsService {
       skip: (query.page - 1) * query.limit,
       take: query.limit,
     });
+    return toPaginated(rows.map(BorrowRequestResponseDto.from), total, query.page, query.limit);
+  }
+
+  /**
+   * Filter berdasarkan keberadaan item dengan `itemClass` tertentu tanpa
+   * memotong item lain pada request campuran. Request campuran tetap tampil
+   * lengkap; statistik memakai `total` dari hasil filter ini.
+   */
+  private async listByItemClass(
+    user: AuthenticatedUser,
+    query: ListBorrowRequestsQueryDto,
+    itemClass: string,
+  ): Promise<Paginated<BorrowRequestResponseDto>> {
+    const qb = this.requests
+      .createQueryBuilder('request')
+      .leftJoinAndSelect('request.user', 'user')
+      .leftJoinAndSelect('user.profile', 'profile')
+      .leftJoinAndSelect('request.items', 'items')
+      .leftJoinAndSelect('items.itemType', 'itemType')
+      .leftJoinAndSelect('request.bookings', 'bookings')
+      .leftJoinAndSelect('bookings.inventoryUnit', 'inventoryUnit')
+      .leftJoinAndSelect('request.faceVerifications', 'faceVerifications')
+      .orderBy('request.createdAt', 'DESC');
+
+    if (user.role !== UserRole.SAPRAS) {
+      qb.andWhere('request.userId = :userId', { userId: user.userId });
+    }
+    if (query.status) {
+      qb.andWhere('request.status = :status', { status: query.status });
+    }
+    qb.andWhere(
+      `EXISTS (
+        SELECT 1 FROM borrow_request_items ri
+        INNER JOIN item_types it ON it.id = ri.item_type_id
+        WHERE ri.request_id = request.id AND it.item_class = :itemClass
+      )`,
+      { itemClass },
+    );
+
+    const total = await qb.getCount();
+    const rows = await qb
+      .skip((query.page - 1) * query.limit)
+      .take(query.limit)
+      .getMany();
     return toPaginated(rows.map(BorrowRequestResponseDto.from), total, query.page, query.limit);
   }
 

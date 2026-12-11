@@ -3,9 +3,12 @@ import { ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { FaceProfile } from './entities/face-profile.entity';
 import { FaceController } from './face.controller';
+import { FaceExtractionService } from './face-extraction.service';
 import { FaceVerificationService } from './face-verification.service';
 import { FaceService } from './face.service';
+import { FaceExtractionProvider } from './providers/face-extraction.provider';
 import { FaceVerificationProvider } from './providers/face-verification.provider';
+import { HttpFaceExtractionProvider } from './providers/http-face-extraction.provider';
 import { HttpFaceVerificationProvider } from './providers/http-face-verification.provider';
 import { MockFaceVerificationProvider } from './providers/mock-face-verification.provider';
 
@@ -15,6 +18,7 @@ import { MockFaceVerificationProvider } from './providers/mock-face-verification
   providers: [
     FaceService,
     FaceVerificationService,
+    FaceExtractionService,
     {
       provide: FaceVerificationProvider,
       inject: [ConfigService],
@@ -32,7 +36,19 @@ import { MockFaceVerificationProvider } from './providers/mock-face-verification
         );
       },
     },
+    {
+      // Ekstraksi selalu memakai FastAPI asli. Tidak ada mock template:
+      // registrasi wajah tidak boleh memakai template palsu.
+      provide: FaceExtractionProvider,
+      inject: [ConfigService],
+      useFactory: (config: ConfigService): FaceExtractionProvider =>
+        new HttpFaceExtractionProvider(
+          config.get<string>('FACE_SERVICE_URL'),
+          config.get<string>('FACE_SERVICE_TOKEN'),
+          parseInt(config.get<string>('FACE_SERVICE_TIMEOUT_MS') ?? '10000', 10),
+        ),
+    },
   ],
-  exports: [FaceService, FaceVerificationService],
+  exports: [FaceService, FaceExtractionService, FaceVerificationService],
 })
 export class FaceModule {}

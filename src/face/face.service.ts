@@ -1,4 +1,8 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import {
@@ -45,6 +49,28 @@ export class FaceService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Perbarui template wajah user yang sudah punya profile. Dipakai tombol
+   * "Perbarui Wajah" di halaman profil. Tetap menyimpan template OPAQUE dari
+   * service face; raw image tidak pernah masuk database.
+   */
+  async update(
+    userId: string,
+    faceTemplate: string,
+  ): Promise<FaceProfileRegistrationResponseDto> {
+    const profile = await this.profiles.findOne({ where: { userId } });
+    if (!profile) {
+      throw new NotFoundException({
+        message: 'Face profile untuk user ini belum terdaftar',
+        code: 'FACE_PROFILE_NOT_FOUND',
+      });
+    }
+
+    profile.faceTemplate = faceTemplate;
+    const saved = await this.profiles.save(profile);
+    return FaceProfileRegistrationResponseDto.from(saved);
   }
 
   private alreadyRegistered(): ConflictException {

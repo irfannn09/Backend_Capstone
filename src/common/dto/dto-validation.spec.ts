@@ -7,6 +7,7 @@ import { CreateConsumableStockDto } from '../../inventory/dto/consumable-stock.d
 import { CreateReturnDto } from '../../returns/dto/create-return.dto';
 import { CreateInventoryUnitDto } from '../../inventory/dto/inventory-unit.dto';
 import { CreateItemTypeDto } from '../../master-data/dto/item-type.dto';
+import { CreateRepairDto } from '../../repairs/dto/create-repair.dto';
 import { RepairActionDto } from '../../repairs/dto/repair-action.dto';
 import { CreateUserDto } from '../../users/dto/create-user.dto';
 
@@ -143,6 +144,33 @@ describe('DTO validation', () => {
     ).toContain('repairNotes');
     expect(
       await errorsOf(RepairActionDto, { repairNotes: 'Layar diganti' }),
+    ).toEqual([]);
+  });
+
+  it('CreateRepairDto: unit wajib UUID, deskripsi wajib, panjang dibatasi', async () => {
+    expect(await errorsOf(CreateRepairDto, {})).toEqual(
+      expect.arrayContaining(['inventoryUnitId', 'problemDescription']),
+    );
+    expect(
+      await errorsOf(CreateRepairDto, {
+        inventoryUnitId: 'bukan-uuid',
+        problemDescription: '   ',
+      }),
+    ).toEqual(
+      expect.arrayContaining(['inventoryUnitId', 'problemDescription']),
+    );
+    expect(
+      await errorsOf(CreateRepairDto, {
+        inventoryUnitId: UUID,
+        problemDescription: 'x'.repeat(1001),
+      }),
+    ).toContain('problemDescription');
+    expect(
+      await errorsOf(CreateRepairDto, {
+        inventoryUnitId: UUID,
+        problemDescription: 'Keyboard rusak',
+        repairNotes: 'Dilaporkan guru',
+      }),
     ).toEqual([]);
   });
 

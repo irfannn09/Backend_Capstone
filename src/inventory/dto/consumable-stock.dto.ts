@@ -1,6 +1,15 @@
 import { Transform } from 'class-transformer';
-import { IsBoolean, IsInt, IsOptional, IsUUID, Min } from 'class-validator';
+import {
+  IsBoolean,
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+  Min,
+} from 'class-validator';
 import { SearchQueryDto } from '../../common/dto/search-query.dto';
+import { Trim } from '../../common/decorators/trim.decorator';
 
 export class CreateConsumableStockDto {
   @IsUUID('all', { message: 'Tipe barang harus berupa UUID yang valid' })
@@ -24,6 +33,23 @@ export class UpdateConsumableStockDto {
   @IsInt({ message: 'Stok minimum harus berupa bilangan bulat' })
   @Min(0, { message: 'Stok minimum tidak boleh kurang dari 0' })
   minimumStock: number;
+}
+
+/**
+ * Body penyesuaian stok manual (stok masuk/keluar).
+ * `type` dan `createdBy` TIDAK diterima dari body: jenis movement ditentukan
+ * endpoint dan user diambil dari JWT. Jumlah wajib bilangan bulat positif.
+ */
+export class AdjustConsumableStockDto {
+  @IsInt({ message: 'Jumlah stok harus berupa bilangan bulat' })
+  @Min(1, { message: 'Jumlah stok harus lebih dari 0' })
+  quantity: number;
+
+  @IsOptional()
+  @Trim()
+  @IsString({ message: 'Keterangan harus berupa teks' })
+  @MaxLength(500, { message: 'Keterangan maksimal 500 karakter' })
+  notes?: string | null;
 }
 
 export class ListConsumableStocksQueryDto extends SearchQueryDto {

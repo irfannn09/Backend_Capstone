@@ -134,6 +134,39 @@ describe('Face registration (e2e)', () => {
     expect(rows[0].faceTemplate).toBe('TEMPLATE-B');
   });
 
+  it('PUT /face/profile memperbarui template tanpa membocorkan isi', async () => {
+    const res = await as(tok.siswaB, http().put('/face/profile'))
+      .send({ faceTemplate: 'TEMPLATE-B-UPDATED' })
+      .expect(200);
+    expect(JSON.stringify(res.body)).not.toContain('TEMPLATE-B-UPDATED');
+
+    const rows = await profileRows(ids.siswaB);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].faceTemplate).toBe('TEMPLATE-B-UPDATED');
+  });
+
+  it('POST /face/verify mengembalikan hasil provider, bukan similarity', async () => {
+    const ok = await as(tok.siswaB, http().post('/face/verify'))
+      .send({ faceImage: 'MOCK_FACE_OK_TEST' })
+      .expect(201);
+    expect(ok.body).toEqual({ verified: true, distance: 1 });
+
+    const bad = await as(tok.siswaB, http().post('/face/verify'))
+      .send({ faceImage: 'TIDAK_COCOK' })
+      .expect(201);
+    expect(bad.body).toEqual({ verified: false, distance: 0 });
+  });
+
+  it('POST /face/verify ditolak untuk role lain / tanpa token', async () => {
+    await as(tok.sapras, http().post('/face/verify'))
+      .send({ faceImage: 'MOCK_FACE_OK' })
+      .expect(403);
+    await http()
+      .post('/face/verify')
+      .send({ faceImage: 'MOCK_FACE_OK' })
+      .expect(401);
+  });
+
   it('userId dari body ditolak; profil dibuat untuk user dari JWT saja', async () => {
     await register(tok.siswaC, {
       faceTemplate: 'TEMPLATE-C',

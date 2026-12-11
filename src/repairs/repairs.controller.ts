@@ -12,6 +12,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { UserRole } from '../common/enums';
 import { AuthenticatedUser } from '../common/interfaces/authenticated-user.interface';
+import { CreateRepairDto } from './dto/create-repair.dto';
 import { ListRepairsQueryDto } from './dto/list-repairs-query.dto';
 import { RepairActionDto } from './dto/repair-action.dto';
 import { RepairsService } from './repairs.service';
@@ -20,6 +21,16 @@ import { RepairsService } from './repairs.service';
 @Roles(UserRole.SAPRAS, UserRole.ADMIN)
 export class RepairsController {
   constructor(private readonly repairs: RepairsService) {}
+
+  /** Catat kerusakan unit dan buat repair record baru. Hanya SAPRAS. */
+  @Post()
+  @Roles(UserRole.SAPRAS)
+  create(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CreateRepairDto,
+  ) {
+    return this.repairs.create(user, dto);
+  }
 
   /** Daftar repair untuk discovery. SAPRAS & ADMIN (read-only untuk ADMIN). */
   @Get()

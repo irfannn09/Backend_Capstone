@@ -1,5 +1,7 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
+import { AuthenticatedUser } from '../common/interfaces/authenticated-user.interface';
 import {
   CreateInventoryUnitDto, ListInventoryUnitsQueryDto, UpdateInventoryUnitDto,
 } from './dto/inventory-unit.dto';
@@ -29,7 +31,17 @@ export class InventoryUnitsController {
 
   @Patch(':id')
   @Roles(...INVENTORY_WRITE_ROLES)
-  update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateInventoryUnitDto) {
-    return this.service.update(id, dto);
+  update(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateInventoryUnitDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.service.update(id, dto, user.userId);
+  }
+
+  @Delete(':id')
+  @Roles(...INVENTORY_WRITE_ROLES)
+  remove(@Param('id', ParseUUIDPipe) id: string) {
+    return this.service.remove(id);
   }
 }

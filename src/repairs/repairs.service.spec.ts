@@ -302,10 +302,155 @@ describe('RepairsService', () => {
     return new RepairsService(dataSource);
   }
 
+  // ================================================================== CREATE
+  function seedOpenUnit(state: {
+    currentCondition?: ItemCondition;
+    availabilityStatus?: AvailabilityStatus;
+  } = {}) {
+    return db.seed(InventoryUnit, [
+      {
+        itemTypeId: laptopType.id,
+        locationId: location.id,
+        inventoryCode: 'LPT-OPEN',
+        barcode: 'BC-LPT-OPEN',
+        currentCondition: state.currentCondition ?? ItemCondition.LAYAK_PAKAI,
+        availabilityStatus:
+          state.availabilityStatus ?? AvailabilityStatus.AVAILABLE,
+      },
+    ])[0];
+  }
+
+  it('create: unit tersedia dicatat rusak -> record MENUNGGU + unit PERLU_DIPERBAIKI/REPAIR', async () => {
+    const unit = seedOpenUnit();
+
+    const result = await service.create(actor, {
+      inventoryUnitId: unit.id,
+      problemDescription: 'Keyboard tidak berfungsi',
+      repairNotes: 'Dilaporkan guru',
+    });
+
+    expect(result.repairStatus).toBe(RepairStatus.MENUNGGU_PERBAIKAN);
+    expect(result.problemDescription).toBe('Keyboard tidak berfungsi');
+
+    const records = db.all(RepairRecord);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      inventoryUnitId: unit.id,
+      problemDescription: 'Keyboard tidak berfungsi',
+      repairStatus: RepairStatus.MENUNGGU_PERBAIKAN,
+      repairNotes: 'Dilaporkan guru',
+      handledBy: actor.userId,
+      completedAt: null,
+    });
+
+    const stored = db.all(InventoryUnit)[0];
+    expect(stored.currentCondition).toBe(ItemCondition.PERLU_DIPERBAIKI);
+    expect(stored.availabilityStatus).toBe(AvailabilityStatus.REPAIR);
+  });
+
+  it('create: data lama PERLU_DIPERBAIKI + AVAILABLE dinormalkan menjadi REPAIR', async () => {
+    const unit = seedOpenUnit({
+      currentCondition: ItemCondition.PERLU_DIPERBAIKI,
+      availabilityStatus: AvailabilityStatus.AVAILABLE,
+    });
+
+    await service.create(actor, {
+      inventoryUnitId: unit.id,
+      problemDescription: 'Layar berkedip',
+    });
+
+    const stored = db.all(InventoryUnit)[0];
+    expect(stored.availabilityStatus).toBe(AvailabilityStatus.REPAIR);
+    expect(db.all(RepairRecord)).toHaveLength(1);
+  });
+
+  it('create: repair aktif yang sudah ada tidak diduplikasi', async () => {
+    const { unit, record } = seedRepair(RepairStatus.MENUNGGU_PERBAIKAN);
+
+    await expectRejectCode(
+      service.create(actor, {
+        inventoryUnitId: unit.id,
+        problemDescription: 'Kerusakan kedua',
+      }),
+      'REPAIR_ALREADY_EXISTS',
+    );
+
+    expect(db.all(RepairRecord)).toHaveLength(1);
+    expect(db.all(RepairRecord)[0].id).toBe(record.id);
+  });
+
+  it('create: repair lama yang sudah selesai tidak menghalangi repair baru', async () => {
+    const { unit } = seedRepair(RepairStatus.SELESAI_DIPERBAIKI);
+
+    await service.create(actor, {
+      inventoryUnitId: unit.id,
+      problemDescription: 'Kerusakan baru',
+    });
+
+    expect(db.all(RepairRecord)).toHaveLength(2);
+  });
+
+  it.each([
+    AvailabilityStatus.BOOKED,
+    AvailabilityStatus.BORROWED,
+  ])('create: unit %s tidak dapat dicatat untuk perbaikan', async (status) => {
+    const unit = seedOpenUnit({ availabilityStatus: status });
+
+    await expectRejectCode(
+      service.create(actor, {
+        inventoryUnitId: unit.id,
+        problemDescription: 'Rusak saat dipinjam',
+      }),
+      'UNIT_NOT_IN_RACK',
+    );
+
+    expect(db.all(RepairRecord)).toHaveLength(0);
+    expect(db.all(InventoryUnit)[0].availabilityStatus).toBe(status);
+  });
+
+  it('create: unit rusak total/tidak tersedia tidak dibuka perbaikan baru', async () => {
+    const unit = seedOpenUnit({
+      currentCondition: ItemCondition.RUSAK_TOTAL,
+      availabilityStatus: AvailabilityStatus.UNAVAILABLE,
+    });
+
+    await expectRejectCode(
+      service.create(actor, {
+        inventoryUnitId: unit.id,
+        problemDescription: 'Sudah rusak total',
+      }),
+      'UNIT_ALREADY_UNUSABLE',
+    );
+
+    expect(db.all(RepairRecord)).toHaveLength(0);
+  });
+
+  it('complete: unit yang masih BORROWED tidak boleh dikembalikan ke AVAILABLE', async () => {
+    const { record, unit } = seedRepair(RepairStatus.SEDANG_DIPERBAIKI, {
+      availabilityStatus: AvailabilityStatus.BORROWED,
+    });
+
+    await expectRejectCode(
+      service.complete(actor, record.id),
+      'UNIT_NOT_IN_RACK',
+    );
+
+    expect(db.all(RepairRecord)[0].repairStatus).toBe(
+      RepairStatus.SEDANG_DIPERBAIKI,
+    );
+    expect(db.all(RepairRecord)[0].completedAt).toBeNull();
+    const stored = db.all(InventoryUnit).find((u) => u.id === unit.id)!;
+    expect(stored.currentCondition).toBe(ItemCondition.PERLU_DIPERBAIKI);
+    expect(stored.availabilityStatus).toBe(AvailabilityStatus.BORROWED);
+  });
+
   // ================================================================== ROLE
   it('endpoint write repair hanya SAPRAS; GET boleh SAPRAS & ADMIN (read-only)', () => {
     expect(
       Reflect.getMetadata(ROLES_KEY, RepairsController.prototype.start),
+    ).toEqual([UserRole.SAPRAS]);
+    expect(
+      Reflect.getMetadata(ROLES_KEY, RepairsController.prototype.create),
     ).toEqual([UserRole.SAPRAS]);
     expect(
       Reflect.getMetadata(ROLES_KEY, RepairsController.prototype.complete),

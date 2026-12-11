@@ -55,6 +55,15 @@ export class User {
   @Column({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean;
 
+  /**
+   * Soft delete: diisi saat Admin menghapus akun. User dengan deleted_at tidak
+   * dapat login dan tidak muncul di User Management, tetapi barisnya TETAP ADA
+   * agar riwayat transaksi (peminjaman, handover, return, stok) tidak hilang.
+   * Sengaja bukan @DeleteDateColumn agar relasi riwayat tetap memuat user ini.
+   */
+  @Column({ name: 'deleted_at', type: 'timestamptz', nullable: true })
+  deletedAt: Date | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 

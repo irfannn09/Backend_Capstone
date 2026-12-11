@@ -4,7 +4,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { Paginated, toPaginated } from '../common/dto/pagination-query.dto';
 import {
   AvailabilityStatus,
@@ -13,6 +13,7 @@ import {
 } from '../common/enums';
 import { AuthenticatedUser } from '../common/interfaces/authenticated-user.interface';
 import { InventoryUnit } from '../inventory/entities/inventory-unit.entity';
+import { CreateRepairDto } from './dto/create-repair.dto';
 import { ListRepairsQueryDto } from './dto/list-repairs-query.dto';
 import { RepairActionDto } from './dto/repair-action.dto';
 import { RepairResponseDto } from './dto/repair-response.dto';
@@ -35,6 +36,96 @@ export class RepairsService {
   private readonly logger = new Logger(RepairsService.name);
 
   constructor(private readonly dataSource: DataSource) {}
+
+  /**
+   * Catat kerusakan unit secara langsung dan buat repair record baru.
+   *
+   * Aturan:
+   *  - Unit harus ada dan tidak sedang BOOKED/BORROWED (barang sedang keluar).
+   *  - Unit RUSAK_TOTAL/UNAVAILABLE tidak dapat dibuka perbaikan baru.
+   *  - Satu unit hanya boleh punya satu repair record aktif
+   *    (MENUNGGU_PERBAIKAN/SEDANG_DIPERBAIKI). Ini mencegah duplikasi dengan
+   *    RepairRecord yang dibuat otomatis oleh proses pengembalian.
+   *  - Unit dan repair record diubah dalam satu transaksi.
+   */
+  async create(
+    actor: AuthenticatedUser,
+    dto: CreateRepairDto,
+  ): Promise<RepairResponseDto> {
+    const repairId = await this.dataSource.transaction(async (manager) => {
+      const unit = await manager.findOne(InventoryUnit, {
+        where: { id: dto.inventoryUnitId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!unit || unit.deletedAt) {
+        throw new NotFoundException('Unit inventaris tidak ditemukan');
+      }
+
+      if (
+        unit.availabilityStatus === AvailabilityStatus.BOOKED ||
+        unit.availabilityStatus === AvailabilityStatus.BORROWED
+      ) {
+        throw new ConflictException({
+          message: `Unit ${unit.inventoryCode} sedang ${unit.availabilityStatus} dan belum dapat dicatat untuk perbaikan`,
+          code: 'UNIT_NOT_IN_RACK',
+          details: {
+            inventoryUnitId: unit.id,
+            availabilityStatus: unit.availabilityStatus,
+          },
+        });
+      }
+
+      if (
+        unit.currentCondition === ItemCondition.RUSAK_TOTAL ||
+        unit.availabilityStatus === AvailabilityStatus.UNAVAILABLE
+      ) {
+        throw new ConflictException({
+          message: `Unit ${unit.inventoryCode} sudah berstatus tidak tersedia/rusak total`,
+          code: 'UNIT_ALREADY_UNUSABLE',
+          details: {
+            inventoryUnitId: unit.id,
+            currentCondition: unit.currentCondition,
+            availabilityStatus: unit.availabilityStatus,
+          },
+        });
+      }
+
+      const active = await this.findActiveRepair(manager, unit.id);
+      if (active) {
+        throw new ConflictException({
+          message: `Unit ${unit.inventoryCode} sudah memiliki perbaikan aktif`,
+          code: 'REPAIR_ALREADY_EXISTS',
+          details: {
+            repairId: active.id,
+            repairStatus: active.repairStatus,
+          },
+        });
+      }
+
+      const record = await manager.save(
+        manager.create(RepairRecord, {
+          inventoryUnitId: unit.id,
+          problemDescription: dto.problemDescription,
+          repairStatus: RepairStatus.MENUNGGU_PERBAIKAN,
+          startedAt: new Date(),
+          completedAt: null,
+          repairNotes: dto.repairNotes ?? null,
+          handledBy: actor.userId,
+        }),
+      );
+
+      unit.currentCondition = ItemCondition.PERLU_DIPERBAIKI;
+      unit.availabilityStatus = AvailabilityStatus.REPAIR;
+      await manager.save(unit);
+
+      return record.id;
+    });
+
+    this.logger.log(
+      `Repair baru untuk unit ${dto.inventoryUnitId} dicatat oleh sapras ${actor.userId}`,
+    );
+    return this.findOne(repairId);
+  }
 
   /** MENUNGGU_PERBAIKAN -> SEDANG_DIPERBAIKI. */
   async start(
@@ -156,10 +247,27 @@ export class RepairsService {
         where: { id: record.inventoryUnitId },
         lock: { mode: 'pessimistic_write' },
       });
-      if (!unit) {
+      if (!unit || unit.deletedAt) {
         throw new NotFoundException(
           `Unit inventaris ${record.inventoryUnitId} tidak ditemukan`,
         );
+      }
+
+      // Jangan pernah mengembalikan unit ke AVAILABLE saat unit masih
+      // dipinjam/dipesan. Barang baru boleh masuk rak setelah kembali.
+      if (
+        next === RepairStatus.SELESAI_DIPERBAIKI &&
+        (unit.availabilityStatus === AvailabilityStatus.BOOKED ||
+          unit.availabilityStatus === AvailabilityStatus.BORROWED)
+      ) {
+        throw new ConflictException({
+          message: `Unit ${unit.inventoryCode} masih ${unit.availabilityStatus} dan belum dapat dikembalikan ke rak`,
+          code: 'UNIT_NOT_IN_RACK',
+          details: {
+            inventoryUnitId: unit.id,
+            availabilityStatus: unit.availabilityStatus,
+          },
+        });
       }
 
       const target = this.unitStateFor(next);
@@ -188,6 +296,23 @@ export class RepairsService {
       `Repair ${id} diubah ke ${next} oleh sapras ${actor.userId}`,
     );
     return this.findOne(repairId);
+  }
+
+  /** Repair aktif = belum selesai dan belum dinyatakan tidak dapat diperbaiki. */
+  private async findActiveRepair(
+    manager: EntityManager,
+    inventoryUnitId: string,
+  ): Promise<RepairRecord | null> {
+    const records = await manager.find(RepairRecord, {
+      where: { inventoryUnitId },
+    });
+    return (
+      records.find(
+        (record) =>
+          record.repairStatus === RepairStatus.MENUNGGU_PERBAIKAN ||
+          record.repairStatus === RepairStatus.SEDANG_DIPERBAIKI,
+      ) ?? null
+    );
   }
 
   private unitStateFor(status: RepairStatus): {

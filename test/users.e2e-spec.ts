@@ -1,7 +1,8 @@
 import { INestApplication } from '@nestjs/common';
 import * as request from 'supertest';
 import { DataSource } from 'typeorm';
-import { UserRole } from '../src/common/enums';
+import { BorrowRequestStatus, UserRole } from '../src/common/enums';
+import { BorrowRequest } from '../src/borrowings/entities/borrow-request.entity';
 import { User } from '../src/users/entities/user.entity';
 import { createTestApp, loginAs, resetDatabase, seedUser } from './utils/test-app';
 
@@ -154,5 +155,102 @@ describe('User management (e2e)', () => {
     await http().post('/auth/login').send({ identifier: '5500', password: 'Sudahganti99' }).expect(401);
     const login = await http().post('/auth/login').send({ identifier: '5500', password: 'ResetAdmin123' }).expect(200);
     expect(login.body.mustChangePassword).toBe(true);
+  });
+
+  it('hapus user tanpa riwayat: hilang dari list, login ditolak, hapus ulang ditolak', async () => {
+    await asAdmin(http().post('/users')).send({ ...siswa, nis: '5600', name: 'Hapus Tanpa Riwayat' }).expect(201);
+    const id = (await asAdmin(http().get('/users?search=5600')).expect(200)).body.data[0].id;
+
+    await asAdmin(http().delete(`/users/${id}`)).expect(204);
+
+    await asAdmin(http().get(`/users/${id}`)).expect(404);
+    expect((await asAdmin(http().get('/users?search=5600')).expect(200)).body.data).toHaveLength(0);
+    await http().post('/auth/login').send({ identifier: '5600', password: 'Rahasia123' }).expect(401);
+
+    // Penghapusan berulang tidak boleh berhasil.
+    await asAdmin(http().delete(`/users/${id}`)).expect(404);
+    await asAdmin(http().delete('/users/bukan-uuid')).expect(400);
+  });
+
+  it('hapus user dengan riwayat peminjaman: riwayat & identitas peminjam tetap ada', async () => {
+    const created = await asAdmin(http().post('/users'))
+      .send({ ...siswa, nis: '5700', name: 'Hapus Dengan Riwayat' }).expect(201);
+    const id = created.body.id as string;
+
+    const ds = app.get(DataSource);
+    const request = await ds.getRepository(BorrowRequest).save(
+      ds.getRepository(BorrowRequest).create({
+        userId: id,
+        requestCode: 'REQ-DELETE-5700',
+        startAt: new Date(Date.now() + 3_600_000),
+        endAt: new Date(Date.now() + 7_200_000),
+        purpose: 'Uji retensi riwayat setelah user dihapus',
+        status: BorrowRequestStatus.WAITING_APPROVAL,
+      }),
+    );
+
+    await asAdmin(http().delete(`/users/${id}`)).expect(204);
+
+    const history = await ds.getRepository(BorrowRequest).findOne({
+      where: { id: request.id },
+      relations: { user: true },
+    });
+    expect(history).not.toBeNull();
+    expect(history!.user.name).toBe('Hapus Dengan Riwayat');
+    expect(history!.userId).toBe(id);
+
+    const deletedUser = await ds.getRepository(User).findOneByOrFail({ id });
+    expect(deletedUser.deletedAt).not.toBeNull();
+    expect(deletedUser.isActive).toBe(false);
+    await http().post('/auth/login').send({ identifier: '5700', password: 'Rahasia123' }).expect(401);
+  });
+
+  it('token lama milik user yang dihapus langsung ditolak', async () => {
+    const victim = await seedUser(app, {
+      role: UserRole.GURU,
+      name: 'Token Hapus',
+      nik: '7800',
+      mustChangePassword: false,
+    });
+    const token = await loginAs(app, '7800');
+    await http().get('/auth/me').set('Authorization', `Bearer ${token}`).expect(200);
+
+    await asAdmin(http().delete(`/users/${victim.id}`)).expect(204);
+
+    await http().get('/auth/me').set('Authorization', `Bearer ${token}`).expect(401);
+  });
+
+  it('hapus user: tanpa login 401, selain ADMIN 403, data tetap ada', async () => {
+    await asAdmin(http().post('/users')).send({ ...siswa, nis: '5800', name: 'Tidak Boleh Dihapus' }).expect(201);
+    const id = (await asAdmin(http().get('/users?search=5800')).expect(200)).body.data[0].id;
+
+    await http().delete(`/users/${id}`).expect(401);
+
+    const saprasToken = await loginAs(app, 'dedi@sekolah.id', 'Rahasia123');
+    await http().delete(`/users/${id}`).set('Authorization', `Bearer ${saprasToken}`).expect(403);
+
+    await asAdmin(http().get(`/users/${id}`)).expect(200);
+  });
+
+  it('Admin tidak bisa menghapus akunnya sendiri', async () => {
+    const me = (await asAdmin(http().get('/auth/me')).expect(200)).body.user;
+    await asAdmin(http().delete(`/users/${me.id}`)).expect(400);
+  });
+
+  it('administrator aktif terakhir tetap terlindungi dari penghapusan', async () => {
+    const me = (await asAdmin(http().get('/auth/me')).expect(200)).body.user;
+    const ds = app.get(DataSource);
+    const otherAdmins = await ds.getRepository(User)
+      .createQueryBuilder('u')
+      .where('u.deletedAt IS NULL')
+      .andWhere('u.id <> :id', { id: me.id })
+      .andWhere('u.roleId = (SELECT id FROM roles WHERE name = :role)', { role: UserRole.ADMIN })
+      .getCount();
+    expect(otherAdmins).toBe(0);
+
+    await asAdmin(http().delete(`/users/${me.id}`)).expect(400);
+    const stillActive = await ds.getRepository(User).findOneByOrFail({ id: me.id });
+    expect(stillActive.deletedAt).toBeNull();
+    expect(stillActive.isActive).toBe(true);
   });
 });

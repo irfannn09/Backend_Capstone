@@ -28,6 +28,16 @@ export class HandoversController {
     return this.handovers.create(user, dto);
   }
 
+  /**
+   * Detail handover berdasarkan request. Dipakai SAPRAS untuk memperoleh
+   * `handoverItemId` (items[].id) sebelum mengirim return.
+   * Harus dideklarasikan SEBELUM ':id'.
+   */
+  @Get('request/:requestId')
+  findByRequest(@Param('requestId', ParseUUIDPipe) requestId: string) {
+    return this.handovers.findByRequestId(requestId);
+  }
+
   /** Riwayat handover. SAPRAS & ADMIN (read-only untuk ADMIN). */
   @Get(':id')
   findOne(@Param('id', ParseUUIDPipe) id: string) {

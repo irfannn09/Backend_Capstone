@@ -84,6 +84,7 @@ describe('ReturnsService', () => {
     status?: BorrowRequestStatus;
     unitStatus?: AvailabilityStatus;
     withHandover?: boolean;
+    consumableQuantity?: number;
   }) {
     const request = db.seed(BorrowRequest, [
       {
@@ -99,19 +100,23 @@ describe('ReturnsService', () => {
     ])[0];
 
     const unitCount = options.units ?? 1;
-    const requestItem = db.seed(BorrowRequestItem, [
-      {
-        requestId: request.id,
-        itemTypeId: laptopType.id,
-        quantityRequested: unitCount,
-        quantityHandedOver: unitCount,
-        notes: null,
-        itemType: laptopType,
-      },
-    ])[0];
+    const requestItem =
+      unitCount > 0
+        ? db.seed(BorrowRequestItem, [
+            {
+              requestId: request.id,
+              itemTypeId: laptopType.id,
+              quantityRequested: unitCount,
+              quantityHandedOver: unitCount,
+              notes: null,
+              itemType: laptopType,
+            },
+          ])[0]
+        : null;
 
     const units: InventoryUnit[] = [];
     const handoverItems: HandoverItem[] = [];
+    let consumableHandoverItem: HandoverItem | null = null;
     if (options.withHandover !== false) {
       const handover = db.seed(HandoverRecord, [
         {
@@ -138,9 +143,10 @@ describe('ReturnsService', () => {
           db.seed(HandoverItem, [
             {
               handoverId: handover.id,
-              requestItemId: requestItem.id,
+              requestItemId: requestItem!.id,
               inventoryUnitId: unit.id,
               quantityHandedOver: 1,
+              requestItem: requestItem!,
             },
           ])[0],
         );
@@ -156,8 +162,45 @@ describe('ReturnsService', () => {
           },
         ]);
       }
+
+      if ((options.consumableQuantity ?? 0) > 0) {
+        const markerType = db.seed(ItemType, [
+          {
+            categoryId: laptopType.categoryId,
+            name: 'Spidol',
+            itemClass: ItemClass.CONSUMABLE,
+            unitName: 'pcs',
+          },
+        ])[0];
+        const consumableRequestItem = db.seed(BorrowRequestItem, [
+          {
+            requestId: request.id,
+            itemTypeId: markerType.id,
+            quantityRequested: options.consumableQuantity,
+            quantityHandedOver: options.consumableQuantity,
+            notes: null,
+            itemType: markerType,
+          },
+        ])[0];
+        consumableHandoverItem = db.seed(HandoverItem, [
+          {
+            handoverId: handover.id,
+            requestItemId: consumableRequestItem.id,
+            inventoryUnitId: null,
+            quantityHandedOver: options.consumableQuantity,
+            requestItem: consumableRequestItem,
+          },
+        ])[0];
+        handoverItems.push(consumableHandoverItem);
+      }
     }
-    return { request, requestItem, units, handoverItems };
+    return {
+      request,
+      requestItem,
+      units,
+      handoverItems,
+      consumableHandoverItem,
+    };
   }
 
   // =================================================================== RETURN
@@ -186,6 +229,96 @@ describe('ReturnsService', () => {
       BorrowRequestStatus.RETURNED,
     );
     expect(db.all(ItemBooking)[0].status).toBe(BookingStatus.COMPLETED);
+  });
+
+  it('menolak handover yang hanya berisi CONSUMABLE tanpa mengubah status', async () => {
+    const { request, consumableHandoverItem } = seedHandover({
+      code: 'BR-CONSUMABLE',
+      units: 0,
+      consumableQuantity: 2,
+    });
+
+    await expectRejectCode(
+      service.create(actor, {
+        requestId: request.id,
+        items: [
+          {
+            handoverItemId: consumableHandoverItem!.id,
+            returnCondition: ItemCondition.LAYAK_PAKAI,
+          },
+        ],
+      }),
+      'NOTHING_TO_RETURN',
+    );
+
+    expect(db.all(ReturnRecord)).toHaveLength(0);
+    expect(db.all(ReturnItem)).toHaveLength(0);
+    expect(db.all(BorrowRequest)[0].status).toBe(
+      BorrowRequestStatus.HANDED_OVER,
+    );
+  });
+
+  it('handover campuran hanya mengizinkan item PER_UNIT untuk return', async () => {
+    const { request, handoverItems, consumableHandoverItem } = seedHandover({
+      code: 'BR-MIXED',
+      units: 1,
+      consumableQuantity: 2,
+    });
+    const perUnitItem = handoverItems.find(
+      (item) => item.inventoryUnitId !== null,
+    )!;
+
+    await service.create(actor, {
+      requestId: request.id,
+      items: [
+        {
+          handoverItemId: perUnitItem.id,
+          returnCondition: ItemCondition.LAYAK_PAKAI,
+        },
+      ],
+    });
+
+    const returnItems = db.all(ReturnItem);
+    expect(returnItems).toHaveLength(1);
+    expect(returnItems[0].handoverItemId).toBe(perUnitItem.id);
+    expect(returnItems[0].handoverItemId).not.toBe(consumableHandoverItem!.id);
+    expect(db.all(BorrowRequest)[0].status).toBe(
+      BorrowRequestStatus.RETURNED,
+    );
+  });
+
+  it('menolak item CONSUMABLE yang dikirim pada payload return', async () => {
+    const { request, handoverItems, consumableHandoverItem } = seedHandover({
+      code: 'BR-MIXED-REJECT',
+      units: 1,
+      consumableQuantity: 2,
+    });
+    const perUnitItem = handoverItems.find(
+      (item) => item.inventoryUnitId !== null,
+    )!;
+
+    await expectRejectCode(
+      service.create(actor, {
+        requestId: request.id,
+        items: [
+          {
+            handoverItemId: perUnitItem.id,
+            returnCondition: ItemCondition.LAYAK_PAKAI,
+          },
+          {
+            handoverItemId: consumableHandoverItem!.id,
+            returnCondition: ItemCondition.LAYAK_PAKAI,
+          },
+        ],
+      }),
+      'CONSUMABLE_NOT_RETURNABLE',
+    );
+
+    expect(db.all(ReturnRecord)).toHaveLength(0);
+    expect(db.all(ReturnItem)).toHaveLength(0);
+    expect(db.all(BorrowRequest)[0].status).toBe(
+      BorrowRequestStatus.HANDED_OVER,
+    );
   });
 
   it('Test 13: return item harus berasal dari handover request yang benar', async () => {

@@ -81,6 +81,15 @@ export class InventoryUnit {
   @Column({ type: 'text', nullable: true })
   notes: string | null;
 
+  /**
+   * Soft delete: diisi saat unit dihapus tetapi memiliki riwayat (booking,
+   * handover, atau repair). Baris tetap ada agar riwayat tidak ikut hilang,
+   * namun unit tidak muncul di katalog dan tidak dapat dipinjam lagi.
+   * Sengaja bukan @DeleteDateColumn agar relasi riwayat tetap memuat unit.
+   */
+  @Column({ name: 'deleted_at', type: 'timestamptz', nullable: true })
+  deletedAt: Date | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 

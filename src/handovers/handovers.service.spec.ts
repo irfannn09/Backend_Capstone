@@ -448,4 +448,54 @@ describe('HandoversService', () => {
       BorrowRequestStatus.HANDED_OVER,
     );
   });
+
+  it('findByRequestId mengembalikan items[].id untuk kebutuhan return', async () => {
+    const { location, laptopType } = seedBase();
+    const unit = seedUnit(laptopType, location, 'LPT-001');
+    const { request, requestItem } = seedRequest(laptopType, 1);
+    const handover = db.seed(HandoverRecord, [
+      {
+        requestId: request.id,
+        handedOverBy: actor.userId,
+        handedOverAt: NOW,
+        notes: null,
+      },
+    ])[0];
+    const handoverItemId = '00000000-0000-4000-8000-000000000099';
+    Object.assign(handover, {
+      items: [
+        {
+          id: handoverItemId,
+          requestItemId: requestItem.id,
+          inventoryUnitId: unit.id,
+          quantityHandedOver: 1,
+          requestItem: { itemType: laptopType },
+          inventoryUnit: {
+            id: unit.id,
+            inventoryCode: unit.inventoryCode,
+            barcode: unit.barcode,
+          },
+        },
+      ],
+    });
+
+    const result = await service.findByRequestId(request.id);
+
+    expect(result.requestId).toBe(request.id);
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]).toMatchObject({
+      id: handoverItemId,
+      requestItemId: requestItem.id,
+      inventoryUnitId: unit.id,
+      quantityHandedOver: 1,
+    });
+    expect(result.items[0].inventoryUnit?.inventoryCode).toBe('LPT-001');
+    expect(result.items[0].itemType?.name).toBe('Laptop');
+  });
+
+  it('findByRequestId menolak request tanpa handover', async () => {
+    await expect(
+      service.findByRequestId('00000000-0000-4000-8000-000000000000'),
+    ).rejects.toThrow('Handover untuk request peminjaman ini tidak ditemukan');
+  });
 });

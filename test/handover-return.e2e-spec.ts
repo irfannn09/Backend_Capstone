@@ -392,7 +392,10 @@ describe('Handover & return (e2e)', () => {
 
       return {
         request: seeded.request,
-        handoverItems: res.body.items as Array<{ id: string }>,
+        handoverItems: res.body.items as Array<{
+          id: string;
+          itemType?: { itemClass?: string } | null;
+        }>,
       };
     }
 
@@ -592,15 +595,145 @@ describe('Handover & return (e2e)', () => {
       expect(res.body.code).toBe('INVALID_STATUS');
     });
 
-    it('consumable tidak dikembalikan seperti barang per unit', async () => {
-      const { request } = await handedOver([{ type: spidol, quantity: 2 }]);
+    it('handover consumable saja ditolak dan tidak mengubah status/transaksi stok', async () => {
+      const { request, handoverItems } = await handedOver([
+        { type: spidol, quantity: 2 },
+      ]);
+      expect(handoverItems[0].itemType?.itemClass).toBe(ItemClass.CONSUMABLE);
       const res = await receive(request.id, [
         {
-          handoverItemId: '3b241101-e2bb-4255-8caf-4136c566a962',
+          handoverItemId: handoverItems[0].id,
           returnCondition: ItemCondition.LAYAK_PAKAI,
         },
       ]).expect(400);
       expect(res.body.code).toBe('NOTHING_TO_RETURN');
+      expect(await count('return_records')).toBe(0);
+      expect(await requestStatus(request.id)).toBe(
+        BorrowRequestStatus.HANDED_OVER,
+      );
+      expect(await stockOf(spidol)).toBe(48);
+      expect(await count('stock_movements')).toBe(1);
+    });
+
+    it('handover campuran hanya mengembalikan item PER_UNIT tanpa mengubah stok CONSUMABLE', async () => {
+      const { request, handoverItems } = await handedOver([
+        { type: laptop, quantity: 1, units: [lpt1] },
+        { type: spidol, quantity: 5 },
+      ]);
+      const perUnitItem = handoverItems.find(
+        (item) => item.itemType?.itemClass === ItemClass.PER_UNIT,
+      );
+      const consumableItem = handoverItems.find(
+        (item) => item.itemType?.itemClass === ItemClass.CONSUMABLE,
+      );
+      expect(perUnitItem).toBeDefined();
+      expect(consumableItem).toBeDefined();
+
+      const stockBefore = await stockOf(spidol);
+      const res = await receive(request.id, [
+        {
+          handoverItemId: perUnitItem!.id,
+          returnCondition: ItemCondition.LAYAK_PAKAI,
+        },
+      ]).expect(201);
+
+      expect(res.body.items).toHaveLength(1);
+      expect(res.body.items[0]).toMatchObject({
+        handoverItemId: perUnitItem!.id,
+        returnCondition: ItemCondition.LAYAK_PAKAI,
+      });
+      expect(await count('return_records')).toBe(1);
+      expect(await stockOf(spidol)).toBe(stockBefore);
+      expect(await count('stock_movements')).toBe(1);
+      expect(await requestStatus(request.id)).toBe(
+        BorrowRequestStatus.RETURNED,
+      );
+    });
+
+    it('item CONSUMABLE pada handover campuran ditolak sebagai payload return', async () => {
+      const { request, handoverItems } = await handedOver([
+        { type: laptop, quantity: 1, units: [lpt1] },
+        { type: spidol, quantity: 5 },
+      ]);
+      const perUnitItem = handoverItems.find(
+        (item) => item.itemType?.itemClass === ItemClass.PER_UNIT,
+      );
+      const consumableItem = handoverItems.find(
+        (item) => item.itemType?.itemClass === ItemClass.CONSUMABLE,
+      );
+
+      const res = await receive(request.id, [
+        {
+          handoverItemId: perUnitItem!.id,
+          returnCondition: ItemCondition.LAYAK_PAKAI,
+        },
+        {
+          handoverItemId: consumableItem!.id,
+          returnCondition: ItemCondition.LAYAK_PAKAI,
+        },
+      ]).expect(400);
+      expect(res.body.code).toBe('CONSUMABLE_NOT_RETURNABLE');
+      expect(await count('return_records')).toBe(0);
+      expect(await count('return_items')).toBe(0);
+      expect(await stockOf(spidol)).toBe(45);
+      expect(await count('stock_movements')).toBe(1);
+      expect(await requestStatus(request.id)).toBe(
+        BorrowRequestStatus.HANDED_OVER,
+      );
+    });
+
+    it('unit dengan riwayat handover/return diarsipkan dan riwayatnya tetap utuh', async () => {
+      // Unit khusus agar unit lain yang dipakai test sebelumnya tidak berubah.
+      const archived = await ds.getRepository(InventoryUnit).save({
+        itemTypeId: laptop.id,
+        locationId: (await ds.getRepository(InventoryUnit).findOneByOrFail({
+          id: lpt1.id,
+        })).locationId,
+        inventoryCode: 'LPT-ARCHIVE-1',
+        barcode: 'BC-LPT-ARCHIVE-1',
+      });
+
+      const { request, handoverItems } = await handedOver([
+        { type: laptop, quantity: 1, units: [archived] },
+      ]);
+      await receive(request.id, [
+        {
+          handoverItemId: handoverItems[0].id,
+          returnCondition: ItemCondition.LAYAK_PAKAI,
+        },
+      ]).expect(201);
+
+      const handoverBefore = await count('handover_items');
+      const returnBefore = await count('return_items');
+
+      const deleted = await as(
+        tokens.sapras,
+        http().delete(`/inventory-units/${archived.id}`),
+      ).expect(200);
+      expect(deleted.body).toMatchObject({
+        id: archived.id,
+        mode: 'SOFT',
+      });
+
+      // Riwayat tidak boleh ikut terhapus.
+      expect(await count('handover_items')).toBe(handoverBefore);
+      expect(await count('return_items')).toBe(returnBefore);
+      expect(
+        await ds.getRepository(InventoryUnit).findOneByOrFail({
+          id: archived.id,
+        }),
+      ).toMatchObject({ inventoryCode: 'LPT-ARCHIVE-1' });
+
+      // Unit arsip hilang dari katalog dan tidak bisa dipakai lagi.
+      const listed = await as(
+        tokens.sapras,
+        http().get('/inventory-units?search=LPT-ARCHIVE-1'),
+      ).expect(200);
+      expect(listed.body.data).toHaveLength(0);
+      await as(
+        tokens.sapras,
+        http().get(`/inventory-units/${archived.id}`),
+      ).expect(404);
     });
   });
 });

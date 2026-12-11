@@ -3,9 +3,12 @@ import { QueryFailedError, Repository } from 'typeorm';
 import { FaceProfile } from './entities/face-profile.entity';
 import { FaceService } from './face.service';
 
-function setup(options: { existing?: boolean } = {}) {
+function setup(
+  options: { existing?: boolean; profile?: Partial<FaceProfile> | null } = {},
+) {
   const repository = {
     exists: jest.fn().mockResolvedValue(options.existing ?? false),
+    findOne: jest.fn().mockResolvedValue(options.profile ?? null),
     create: jest.fn((value: Partial<FaceProfile>) => value),
     save: jest.fn(async (value: Partial<FaceProfile>) => ({
       id: 'profile-1',
@@ -60,5 +63,40 @@ describe('FaceService.register', () => {
     await expect(service.register('user-1', 'TEMPLATE')).rejects.toBeInstanceOf(
       ConflictException,
     );
+  });
+});
+
+describe('FaceService.update', () => {
+  it('memperbarui template profile yang sudah ada', async () => {
+    const profile: Partial<FaceProfile> = {
+      id: 'profile-1',
+      userId: 'user-1',
+      faceTemplate: 'TEMPLATE-LAMA',
+      registeredAt: new Date('2026-11-14T00:00:00.000Z'),
+    };
+    const { service, repository } = setup({ existing: true, profile });
+
+    const result = await service.update('user-1', 'TEMPLATE-BARU');
+
+    expect(repository.save).toHaveBeenCalledWith({
+      ...profile,
+      faceTemplate: 'TEMPLATE-BARU',
+    });
+    expect(result).toEqual({
+      message: 'Registrasi wajah berhasil',
+      id: 'profile-1',
+      registeredAt: new Date('2026-11-14T00:00:00.000Z'),
+    });
+    expect(JSON.stringify(result)).not.toContain('TEMPLATE-BARU');
+  });
+
+  it('profile belum ada -> 404 FACE_PROFILE_NOT_FOUND', async () => {
+    const { service, repository } = setup({ profile: null });
+
+    await expect(service.update('user-1', 'TEMPLATE')).rejects.toMatchObject({
+      status: 404,
+      response: { code: 'FACE_PROFILE_NOT_FOUND' },
+    });
+    expect(repository.save).not.toHaveBeenCalled();
   });
 });

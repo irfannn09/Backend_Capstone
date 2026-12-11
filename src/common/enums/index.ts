@@ -2,6 +2,7 @@ export * from './user-role.enum';
 export * from './item-class.enum';
 export * from './item-condition.enum';
 export * from './availability-status.enum';
+export * from './barcode-mode.enum';
 export * from './face-verification-status.enum';
 export * from './repair-status.enum';
 export * from './borrow-request-status.enum';
