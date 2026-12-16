@@ -1,5 +1,6 @@
 import { INestApplication } from '@nestjs/common';
-import * as request from 'supertest';
+import * as ExcelJS from 'exceljs';
+import request = require('supertest');
 import { DataSource } from 'typeorm';
 import { StockMovementType, AvailabilityStatus, ItemCondition, UserRole } from '../src/common/enums';
 import { ConsumableStock } from '../src/inventory/entities/consumable-stock.entity';
@@ -711,6 +712,321 @@ describe('Inventory (e2e)', () => {
         ).expect(200);
         expect(after.body).toMatchObject({ currentStock: 195, minimumStock: 50 });
       });
+
+      it('riwayat mendukung filter jenis, pagination, petugas, dan stok sebelum/sesudah', async () => {
+        const res = await as(
+          admin,
+          http().get(
+            `/consumable-stocks/${adjustStockId}/movements?type=STOCK_IN&limit=1&page=2`,
+          ),
+        ).expect(200);
+
+        expect(res.body.meta).toMatchObject({ total: 2, page: 2, limit: 1 });
+        expect(res.body.data).toHaveLength(1);
+        const oldestIn = res.body.data[0];
+        expect(oldestIn).toMatchObject({
+          type: 'STOCK_IN',
+          quantity: 190,
+          stockBefore: 0,
+          stockAfter: 190,
+          createdByUser: { name: expect.any(String) },
+        });
+
+        const all = await as(
+          admin,
+          http().get(`/consumable-stocks/${adjustStockId}/movements?limit=50`),
+        ).expect(200);
+        // Terbaru dulu: OUT 5, IN 10, IN awal 190.
+        expect(all.body.data.map((m: { quantity: number }) => m.quantity)).toEqual([
+          5, 10, 190,
+        ]);
+        expect(
+          all.body.data.map(
+            (m: { stockBefore: number | null; stockAfter: number | null }) => [
+              m.stockBefore,
+              m.stockAfter,
+            ],
+          ),
+        ).toEqual([
+          [200, 195],
+          [190, 200],
+          [0, 190],
+        ]);
+      });
+
+      describe('export excel stok BHP', () => {
+        const parseBinary = (
+          response: request.Response,
+          callback: (error: Error | null, body?: Buffer) => void,
+        ) => {
+          const chunks: Buffer[] = [];
+          response.on('data', (chunk: Buffer) => chunks.push(chunk));
+          response.on('end', () => callback(null, Buffer.concat(chunks)));
+        };
+
+        const exportRequest = (query: Record<string, string>) =>
+          as(
+            sapras,
+            http()
+              .get('/consumable-stocks/export/excel')
+              .query(query)
+              .buffer(true)
+              .parse(parseBinary),
+          );
+
+        it('hanya SAPRAS yang boleh mengekspor (401/403)', async () => {
+          await http().get('/consumable-stocks/export/excel').expect(401);
+          await as(admin, http().get('/consumable-stocks/export/excel')).expect(403);
+          await as(siswa, http().get('/consumable-stocks/export/excel')).expect(403);
+        });
+
+        it('membuat .xlsx valid dengan seluruh data sesuai filter, bukan hanya halaman UI', async () => {
+          const res = await exportRequest({
+            search: 'Kertas HVS',
+            stockStatus: 'SAFE',
+          }).expect(200);
+
+          expect(res.headers['content-type']).toContain(
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          );
+          expect(res.headers['content-disposition']).toMatch(
+            /attachment; filename="stok-bhp-\d{8}-\d{6}\.xlsx"/,
+          );
+
+          const workbook = new ExcelJS.Workbook();
+          await workbook.xlsx.load(res.body as unknown as ExcelJS.Buffer);
+          expect(workbook.worksheets.map((s) => s.name)).toEqual([
+            'Data Stok BHP',
+          ]);
+
+          const sheet = workbook.getWorksheet('Data Stok BHP')!;
+          expect((sheet.getRow(1).values as unknown[]).slice(1)).toEqual([
+            'No',
+            'Nama Bahan',
+            'Kategori',
+            'Spesifikasi',
+            'Satuan',
+            'Stok Saat Ini',
+            'Batas Minimum',
+            'Status Stok',
+          ]);
+          expect(sheet.rowCount).toBe(2);
+          expect((sheet.getRow(2).values as unknown[]).slice(1)).toEqual([
+            1,
+            'Kertas HVS',
+            'Elektronik',
+            '',
+            'rim',
+            195,
+            50,
+            'AMAN',
+          ]);
+        });
+
+        it('mengekspor 2 worksheet: data stok + riwayat stok masuk/keluar terbaru dulu', async () => {
+          const res = await exportRequest({
+            search: 'Kertas HVS',
+            stockStatus: 'ALL',
+            includeMovements: 'true',
+          }).expect(200);
+
+          expect(res.headers['content-disposition']).toMatch(
+            /attachment; filename="riwayat-stok-bhp-\d{8}-\d{6}\.xlsx"/,
+          );
+
+          const workbook = new ExcelJS.Workbook();
+          await workbook.xlsx.load(res.body as unknown as ExcelJS.Buffer);
+          expect(workbook.worksheets.map((s) => s.name)).toEqual([
+            'Data Stok BHP',
+            'Riwayat Stok Masuk-Keluar',
+          ]);
+
+          const history = workbook.getWorksheet('Riwayat Stok Masuk-Keluar')!;
+          expect((history.getRow(1).values as unknown[]).slice(1)).toEqual([
+            'No',
+            'Nama Bahan',
+            'Tanggal/Waktu (UTC)',
+            'Jenis',
+            'Jumlah',
+            'Satuan',
+            'Stok Sebelum',
+            'Stok Sesudah',
+            'Petugas',
+            'Catatan',
+          ]);
+          expect(history.rowCount).toBe(4);
+          expect(
+            (history.getRow(2).values as unknown[]).slice(4, 9),
+          ).toEqual(['STOK KELUAR', 5, 'rim', 200, 195]);
+          expect(
+            (history.getRow(4).values as unknown[]).slice(4, 9),
+          ).toEqual(['STOK MASUK', 190, 'rim', 0, 190]);
+          expect((history.getRow(2).values as unknown[])[10]).toBe(
+            'Pemakaian praktikum',
+          );
+        });
+      });
+    });
+  });
+
+  describe('barcode lookup & excel export', () => {
+    let exportTypeId: string;
+    let activeId: string;
+    let activeBarcode: string;
+    let deletedBarcode: string;
+
+    beforeAll(async () => {
+      const type = await as(admin, http().post('/item-types')).send({
+        categoryId,
+        name: 'Kamera Uji Ekspor',
+        itemClass: 'PER_UNIT',
+        unitName: 'unit',
+      }).expect(201);
+      exportTypeId = type.body.id;
+
+      const active = await as(sapras, http().post('/inventory-units')).send({
+        itemTypeId: exportTypeId,
+        locationId,
+        inventoryCode: 'EXP-001',
+        barcode: 'BC-EXP-001',
+        serialNumber: 'SN-EXP-1',
+        notes: 'unit ekspor',
+      }).expect(201);
+      activeId = active.body.id;
+      activeBarcode = active.body.barcode;
+
+      const deleted = await as(sapras, http().post('/inventory-units')).send({
+        itemTypeId: exportTypeId,
+        locationId,
+        inventoryCode: 'EXP-DEL-1',
+        barcode: 'BC-EXP-DEL-1',
+      }).expect(201);
+      deletedBarcode = deleted.body.barcode;
+      await as(
+        sapras,
+        http().delete(`/inventory-units/${deleted.body.id}`),
+      ).expect(200);
+    });
+
+    it('lookup barcode mengembalikan unit aktif beserta tipe, kategori, dan lokasi', async () => {
+      const res = await as(
+        admin,
+        http().get(`/inventory-units/barcode/${encodeURIComponent(activeBarcode)}`),
+      ).expect(200);
+
+      expect(res.body).toMatchObject({
+        id: activeId,
+        inventoryCode: 'EXP-001',
+        barcode: activeBarcode,
+        currentCondition: 'LAYAK_PAKAI',
+        availabilityStatus: 'AVAILABLE',
+        itemType: { id: exportTypeId, name: 'Kamera Uji Ekspor' },
+        location: { id: locationId, name: 'Gudang A' },
+      });
+      expect(res.body.itemType.category.name).toBe('Elektronik');
+    });
+
+    it('barcode tidak dikenal dan unit terarsip -> 404 BARCODE_NOT_FOUND', async () => {
+      const missing = await as(
+        admin,
+        http().get('/inventory-units/barcode/BC-TIDAK-ADA'),
+      ).expect(404);
+      expect(missing.body.code).toBe('BARCODE_NOT_FOUND');
+
+      const archived = await as(
+        admin,
+        http().get(`/inventory-units/barcode/${encodeURIComponent(deletedBarcode)}`),
+      ).expect(404);
+      expect(archived.body.code).toBe('BARCODE_NOT_FOUND');
+    });
+
+    it('lookup barcode butuh autentikasi dan menolak SISWA', async () => {
+      await http().get('/inventory-units/barcode/BC-EXP-001').expect(401);
+      await as(siswa, http().get('/inventory-units/barcode/BC-EXP-001')).expect(403);
+    });
+
+    it('export excel: hanya SAPRAS, file .xlsx valid, filter aktif, unit terarsip dikecualikan', async () => {
+      await http().get('/inventory-units/export/excel').expect(401);
+      await as(admin, http().get('/inventory-units/export/excel')).expect(403);
+      await as(siswa, http().get('/inventory-units/export/excel')).expect(403);
+
+      const res = await as(
+        sapras,
+        http()
+          .get('/inventory-units/export/excel')
+          .query({ search: 'EXP-', itemTypeId: exportTypeId })
+          .buffer(true)
+          .parse((response, callback) => {
+            const chunks: Buffer[] = [];
+            response.on('data', (chunk: Buffer) => chunks.push(chunk));
+            response.on('end', () => callback(null, Buffer.concat(chunks)));
+          }),
+      ).expect(200);
+
+      expect(res.headers['content-type']).toContain(
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      expect(res.headers['content-disposition']).toMatch(
+        /attachment; filename="inventaris-\d{8}-\d{6}\.xlsx"/,
+      );
+
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(res.body as unknown as ExcelJS.Buffer);
+      const sheet = workbook.getWorksheet('Inventaris');
+      expect(sheet).toBeDefined();
+
+      const header = (sheet!.getRow(1).values as unknown[]).slice(1);
+      expect(header).toEqual([
+        'No',
+        'Kode Inventaris',
+        'Barcode',
+        'Nama Barang',
+        'Kategori',
+        'Satuan',
+        'Lokasi Simpan',
+        'Nomor Seri',
+        'Kondisi',
+        'Status Ketersediaan',
+        'Tanggal Pembelian',
+        'Catatan',
+      ]);
+
+      // Hanya unit aktif yang cocok filter; unit yang dihapus tidak ikut.
+      expect(sheet!.rowCount).toBe(2);
+      expect((sheet!.getRow(2).values as unknown[]).slice(1)).toEqual([
+        1,
+        'EXP-001',
+        'BC-EXP-001',
+        'Kamera Uji Ekspor',
+        'Elektronik',
+        'unit',
+        'Gudang A',
+        'SN-EXP-1',
+        'Layak Pakai',
+        'Tersedia',
+        '',
+        'unit ekspor',
+      ]);
+    });
+
+    it('export excel memakai filter status ketersediaan yang aktif', async () => {
+      const res = await as(
+        sapras,
+        http()
+          .get('/inventory-units/export/excel')
+          .query({ itemTypeId: exportTypeId, availabilityStatus: 'BORROWED' })
+          .buffer(true)
+          .parse((response, callback) => {
+            const chunks: Buffer[] = [];
+            response.on('data', (chunk: Buffer) => chunks.push(chunk));
+            response.on('end', () => callback(null, Buffer.concat(chunks)));
+          }),
+      ).expect(200);
+
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(res.body as unknown as ExcelJS.Buffer);
+      const sheet = workbook.getWorksheet('Inventaris')!;
+      expect(sheet.rowCount).toBe(1);
     });
   });
 });

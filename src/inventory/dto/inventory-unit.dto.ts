@@ -35,16 +35,16 @@ export const MANUAL_AVAILABILITY = [
 
 export class CreateInventoryUnitDto {
   @IsUUID('all', { message: 'Tipe barang harus berupa UUID yang valid' })
-  itemTypeId: string;
+  itemTypeId!: string;
 
   @IsUUID('all', { message: 'Lokasi harus berupa UUID yang valid' })
-  locationId: string;
+  locationId!: string;
 
   @Trim()
   @IsString({ message: 'Kode inventaris harus berupa teks' })
   @IsNotEmpty({ message: 'Kode inventaris tidak boleh kosong' })
   @MaxLength(100, { message: 'Kode inventaris maksimal 100 karakter' })
-  inventoryCode: string;
+  inventoryCode!: string;
 
   @IsOptional()
   @Trim()

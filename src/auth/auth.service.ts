@@ -46,7 +46,11 @@ export class AuthService {
 
     const role = user.role.name as UserRole;
     // Payload minimal: tanpa password / password_hash / face_template.
-    const accessToken = await this.jwt.signAsync({ userId: user.id, role });
+    const accessToken = await this.jwt.signAsync({
+      userId: user.id,
+      role,
+      tokenVersion: user.tokenVersion,
+    });
     const hasFaceProfile = await this.face.hasFaceProfile(user.id);
 
     return {
@@ -64,9 +68,26 @@ export class AuthService {
     if (dto.currentPassword === dto.newPassword) {
       throw new BadRequestException('Password baru harus berbeda dari password saat ini');
     }
-    const ok = await this.users.changeOwnPassword(userId, dto.currentPassword, dto.newPassword);
-    if (!ok) throw new BadRequestException('Password saat ini salah');
-    return { message: 'Password berhasil diubah' };
+    const updated = await this.users.changeOwnPassword(
+      userId,
+      dto.currentPassword,
+      dto.newPassword,
+    );
+    if (!updated) throw new BadRequestException('Password saat ini salah');
+
+    const accessToken = await this.jwt.signAsync({
+      userId: updated.userId,
+      role: updated.role,
+      tokenVersion: updated.tokenVersion,
+    });
+
+    return {
+      message: 'Password berhasil diubah',
+      accessToken,
+      tokenType: 'Bearer',
+      expiresIn: this.config.get<string>('JWT_EXPIRES_IN') ?? '8h',
+      mustChangePassword: false,
+    };
   }
 
   async me(userId: string) {

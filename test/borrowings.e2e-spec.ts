@@ -1,5 +1,5 @@
 import { INestApplication, Logger } from '@nestjs/common';
-import * as request from 'supertest';
+import request = require('supertest');
 import { DataSource, EntityManager } from 'typeorm';
 import { BorrowExpiryService } from '../src/borrowings/borrow-expiry.service';
 import { BorrowRequest } from '../src/borrowings/entities/borrow-request.entity';
@@ -49,6 +49,7 @@ describe('Borrowing & booking (e2e)', () => {
   let laptop: ItemType;
   let proyektor: ItemType;
   let spidol: ItemType;
+  let kunciInggris: ItemType;
   let lpt1: InventoryUnit;
   let lpt2: InventoryUnit;
   let prj1: InventoryUnit;
@@ -260,6 +261,7 @@ describe('Borrowing & booking (e2e)', () => {
     laptop = await mk('Laptop', ItemClass.PER_UNIT, 'unit');
     proyektor = await mk('Proyektor', ItemClass.PER_UNIT, 'unit');
     spidol = await mk('Spidol', ItemClass.CONSUMABLE, 'pcs');
+    kunciInggris = await mk('Kunci Inggris', ItemClass.PER_UNIT, 'buah');
     const unit = (t: ItemType, code: string) =>
       ds
         .getRepository(InventoryUnit)
@@ -299,6 +301,17 @@ describe('Borrowing & booking (e2e)', () => {
 
   // ===================================================================== CREATE
   describe('membuat request (cart -> submit)', () => {
+    it('menolak Kunci Inggris walau request dibuat langsung ke API', async () => {
+      const res = await submit(tokens.siswaA, {
+        items: [{ itemTypeId: kunciInggris.id, quantity: 1 }],
+      }).expect(409);
+
+      expect(res.body.code).toBe('ITEM_NOT_BORROWABLE');
+      expect(await count('borrow_requests')).toBe(0);
+      expect(await count('borrow_request_items')).toBe(0);
+      expect(await count('face_verifications')).toBe(0);
+    });
+
     it('satu request berisi banyak item PER_UNIT + CONSUMABLE; status WAITING_APPROVAL; deadline = created_at + 2 jam', async () => {
       const res = await submit(tokens.siswaA, {
         items: [

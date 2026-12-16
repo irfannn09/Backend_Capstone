@@ -22,43 +22,43 @@ import { BorrowRequestItem } from '../../borrowings/entities/borrow-request-item
 @Unique('UQ_item_types_category_name', ['categoryId', 'name'])
 export class ItemType {
   @PrimaryGeneratedColumn('uuid')
-  id: string;
+  id!: string;
 
   @Index()
   @Column({ name: 'category_id', type: 'uuid' })
-  categoryId: string;
+  categoryId!: string;
 
   @ManyToOne(() => ItemCategory, (category) => category.itemTypes, {
     nullable: false,
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'category_id' })
-  category: Relation<ItemCategory>;
+  category!: Relation<ItemCategory>;
 
   @Column({ type: 'varchar', length: 150 })
-  name: string;
+  name!: string;
 
   @Column({ name: 'item_class', type: 'enum', enum: ItemClass })
-  itemClass: ItemClass;
+  itemClass!: ItemClass;
 
   @Column({ name: 'unit_name', type: 'varchar', length: 50 })
-  unitName: string;
+  unitName!: string;
 
   @Column({ type: 'text', nullable: true })
-  description: string | null;
+  description!: string | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
-  createdAt: Date;
+  createdAt!: Date;
 
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
-  updatedAt: Date;
+  updatedAt!: Date;
 
   @OneToMany(() => InventoryUnit, (unit) => unit.itemType)
-  inventoryUnits: Relation<InventoryUnit[]>;
+  inventoryUnits!: Relation<InventoryUnit[]>;
 
   @OneToOne(() => ConsumableStock, (stock) => stock.itemType)
-  consumableStock: Relation<ConsumableStock> | null;
+  consumableStock!: Relation<ConsumableStock> | null;
 
   @OneToMany(() => BorrowRequestItem, (item) => item.itemType)
-  borrowRequestItems: Relation<BorrowRequestItem[]>;
+  borrowRequestItems!: Relation<BorrowRequestItem[]>;
 }

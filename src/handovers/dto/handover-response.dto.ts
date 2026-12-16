@@ -3,12 +3,12 @@ import { HandoverRecord } from '../entities/handover-record.entity';
 
 /** Representasi handover + item yang diserahkan. */
 export class HandoverResponseDto {
-  id: string;
-  requestId: string;
-  handedOverBy: string;
-  handedOverAt: Date;
-  notes: string | null;
-  items: Array<{
+  id!: string;
+  requestId!: string;
+  handedOverBy!: string;
+  handedOverAt!: Date;
+  notes!: string | null;
+  items!: Array<{
     id: string;
     requestItemId: string;
     inventoryUnitId: string | null;

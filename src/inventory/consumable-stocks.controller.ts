@@ -8,18 +8,27 @@ import {
   Patch,
   Post,
   Query,
+  Res,
+  StreamableFile,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
-import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
+import {
+  CONSUMABLE_EXPORT_MIME,
+  ConsumableStockExportService,
+} from './consumable-stock-export.service';
 import { ConsumableStocksService } from './consumable-stocks.service';
 import {
   AdjustConsumableStockDto,
   CreateConsumableStockDto,
+  ExportConsumableStocksQueryDto,
+  ListConsumableStockMovementsQueryDto,
   ListConsumableStocksQueryDto,
   UpdateConsumableStockDto,
 } from './dto/consumable-stock.dto';
 import {
+  INVENTORY_EXPORT_ROLES,
   INVENTORY_READ_ROLES,
   INVENTORY_WRITE_ROLES,
 } from './inventory.access';
@@ -27,7 +36,10 @@ import {
 @Controller('consumable-stocks')
 @Roles(...INVENTORY_READ_ROLES)
 export class ConsumableStocksController {
-  constructor(private readonly service: ConsumableStocksService) {}
+  constructor(
+    private readonly service: ConsumableStocksService,
+    private readonly exporter: ConsumableStockExportService,
+  ) {}
 
   /** Stok awal dicatat sebagai STOCK_IN oleh service, memakai user JWT sebagai createdBy. */
   @Post()
@@ -44,11 +56,30 @@ export class ConsumableStocksController {
     return this.service.findAll(query);
   }
 
+  /**
+   * Ekspor stok BHP (dan opsional riwayat) ke .xlsx asli.
+   * Harus dideklarasikan SEBELUM ':id/movements' agar tidak dianggap UUID.
+   */
+  @Get('export/excel')
+  @Roles(...INVENTORY_EXPORT_ROLES)
+  async exportExcel(
+    @Query() query: ExportConsumableStocksQueryDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StreamableFile> {
+    const { buffer, filename } = await this.exporter.export(query);
+    res.set({
+      'Content-Type': CONSUMABLE_EXPORT_MIME,
+      'Content-Disposition': `attachment; filename="${filename}"`,
+      'Content-Length': buffer.length.toString(),
+    });
+    return new StreamableFile(buffer);
+  }
+
   /** Riwayat perubahan stok. SAPRAS & ADMIN (read-only untuk ADMIN). */
   @Get(':id/movements')
   findMovements(
     @Param('id', ParseUUIDPipe) id: string,
-    @Query() query: PaginationQueryDto,
+    @Query() query: ListConsumableStockMovementsQueryDto,
   ) {
     return this.service.findMovements(id, query);
   }

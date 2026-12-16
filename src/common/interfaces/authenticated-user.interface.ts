@@ -5,4 +5,5 @@ export interface AuthenticatedUser {
   userId: string;
   role: UserRole;
   mustChangePassword: boolean;
+  tokenVersion?: number;
 }

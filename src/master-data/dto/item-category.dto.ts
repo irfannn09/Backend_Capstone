@@ -7,7 +7,7 @@ export class CreateItemCategoryDto {
   @IsString({ message: 'Nama kategori harus berupa teks' })
   @IsNotEmpty({ message: 'Nama kategori tidak boleh kosong' })
   @MaxLength(150, { message: 'Nama kategori maksimal 150 karakter' })
-  name: string;
+  name!: string;
 
   @IsOptional()
   @Trim()

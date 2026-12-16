@@ -21,6 +21,7 @@ import { getPgErrorCode } from '../common/utils/pg-error.util';
 import { FaceVerificationService } from '../face/face-verification.service';
 import { FaceVerification } from '../face/entities/face-verification.entity';
 import { ItemType } from '../master-data/entities/item-type.entity';
+import { isItemTypeBorrowable } from '../master-data/item-borrowing';
 import { AvailabilityService } from './availability.service';
 import { BorrowExpiryService } from './borrow-expiry.service';
 import {
@@ -75,6 +76,22 @@ export class BorrowRequestsService {
     const missing = typeIds.filter((id) => !found.some((t) => t.id === id));
     if (missing.length) {
       throw new NotFoundException(`Tipe barang tidak ditemukan: ${missing.join(', ')}`);
+    }
+
+    // Barang terbatas (mis. Kunci Inggris) tetap ada di master data, tetapi
+    // tidak boleh dipinjam walau request dibuat langsung ke API.
+    const restricted = found.filter((type) => !isItemTypeBorrowable(type.name));
+    if (restricted.length) {
+      throw new ConflictException({
+        message: `Barang berikut tidak dapat dipinjam: ${restricted
+          .map((type) => type.name)
+          .join(', ')}`,
+        code: 'ITEM_NOT_BORROWABLE',
+        details: restricted.map((type) => ({
+          itemTypeId: type.id,
+          name: type.name,
+        })),
+      });
     }
 
     // Wajib untuk semua jenis barang (PER_UNIT maupun CONSUMABLE).

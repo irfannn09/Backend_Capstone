@@ -11,5 +11,5 @@ export class RegisterFaceProfileDto {
   @MaxLength(5_000_000, {
     message: 'Template wajah terlalu besar (maksimal 5.000.000 karakter)',
   })
-  readonly faceTemplate: string;
+  readonly faceTemplate!: string;
 }

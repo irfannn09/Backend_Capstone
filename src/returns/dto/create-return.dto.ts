@@ -20,14 +20,14 @@ export class ReturnItemDto {
   @IsUUID('all', {
     message: 'ID item handover harus berupa UUID yang valid',
   })
-  handoverItemId: string;
+  handoverItemId!: string;
 
   @IsNotEmpty({ message: 'Kondisi barang tidak boleh kosong' })
   @IsEnum(ItemCondition, {
     message:
       'Kondisi barang harus salah satu dari: LAYAK_PAKAI, PERLU_DIPERBAIKI, RUSAK_TOTAL',
   })
-  returnCondition: ItemCondition;
+  returnCondition!: ItemCondition;
 
   @IsOptional()
   @Trim()
@@ -44,7 +44,7 @@ export class ReturnItemDto {
 export class CreateReturnDto {
   @IsNotEmpty({ message: 'ID peminjaman tidak boleh kosong' })
   @IsUUID('all', { message: 'ID peminjaman harus berupa UUID yang valid' })
-  requestId: string;
+  requestId!: string;
 
   @IsArray({ message: 'Daftar barang yang dikembalikan harus berupa array' })
   @ArrayMinSize(1, {
@@ -58,7 +58,7 @@ export class CreateReturnDto {
     message: 'Setiap barang yang dikembalikan harus valid',
   })
   @Type(() => ReturnItemDto)
-  items: ReturnItemDto[];
+  items!: ReturnItemDto[];
 
   @IsOptional()
   @Trim()

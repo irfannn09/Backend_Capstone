@@ -14,26 +14,26 @@ import { User } from '../../users/entities/user.entity';
 @Index('IDX_notifications_user_read', ['userId', 'isRead'])
 export class Notification {
   @PrimaryGeneratedColumn('uuid')
-  id: string;
+  id!: string;
 
   @Column({ name: 'user_id', type: 'uuid' })
-  userId: string;
+  userId!: string;
 
   @ManyToOne(() => User, (user) => user.notifications, {
     nullable: false,
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'user_id' })
-  user: Relation<User>;
+  user!: Relation<User>;
 
   @Column({ type: 'varchar', length: 200 })
-  title: string;
+  title!: string;
 
   @Column({ type: 'text' })
-  message: string;
+  message!: string;
 
   @Column({ type: 'varchar', length: 50 })
-  type: string;
+  type!: string;
 
   /**
    * Referensi opsional ke data terkait (mis. id borrow_requests untuk
@@ -41,11 +41,11 @@ export class Notification {
    */
   @Index('IDX_notifications_reference')
   @Column({ name: 'reference_id', type: 'uuid', nullable: true })
-  referenceId: string | null;
+  referenceId!: string | null;
 
   @Column({ name: 'is_read', type: 'boolean', default: false })
-  isRead: boolean;
+  isRead!: boolean;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
-  createdAt: Date;
+  createdAt!: Date;
 }

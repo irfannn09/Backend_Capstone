@@ -5,7 +5,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { DataSource, EntityManager } from 'typeorm';
+import { DataSource, EntityManager, IsNull, SelectQueryBuilder } from 'typeorm';
 import { BorrowExpiryService } from '../borrowings/borrow-expiry.service';
 import {
   BLOCKING_BOOKING_STATUSES,
@@ -23,10 +23,17 @@ import {
   StockMovementType,
 } from '../common/enums';
 import { AuthenticatedUser } from '../common/interfaces/authenticated-user.interface';
+import { normalizeBarcode } from '../common/utils/barcode.util';
 import { ConsumableStock } from '../inventory/entities/consumable-stock.entity';
 import { InventoryUnit } from '../inventory/entities/inventory-unit.entity';
+import { ItemType } from '../master-data/entities/item-type.entity';
 import { StockMovement } from '../stock/entities/stock-movement.entity';
 import { CreateHandoverDto } from './dto/create-handover.dto';
+import {
+  EligibleHandoverUnitDto,
+  EligibleHandoverUnitsResponseDto,
+  ResolvedHandoverUnitResponseDto,
+} from './dto/eligible-handover-units.dto';
 import { HandoverResponseDto } from './dto/handover-response.dto';
 import { HandoverItem } from './entities/handover-item.entity';
 import { HandoverRecord } from './entities/handover-record.entity';
@@ -223,49 +230,12 @@ export class HandoversService {
 
         const chosen = [...units.values()];
         for (const unit of chosen) {
-          if (unit.itemTypeId !== item.itemTypeId) {
-            throw new ConflictException({
-              message: `Unit ${unit.inventoryCode} bukan tipe barang ${item.itemType.name}`,
-              code: 'INVENTORY_UNIT_TYPE_MISMATCH',
-              details: [unit.id],
-            });
-          }
-          if (unit.availabilityStatus === AvailabilityStatus.BORROWED) {
-            throw new ConflictException({
-              message: `Unit ${unit.inventoryCode} sedang dipinjam`,
-              code: 'UNIT_NOT_USABLE',
-              details: [unit.id],
-            });
-          }
-          if (
-            unit.availabilityStatus === AvailabilityStatus.REPAIR ||
-            unit.availabilityStatus === AvailabilityStatus.UNAVAILABLE
-          ) {
-            throw new ConflictException({
-              message: `Unit ${unit.inventoryCode} tidak tersedia (${unit.availabilityStatus})`,
-              code: 'UNIT_NOT_USABLE',
-              details: [unit.id],
-            });
-          }
-          if (unit.currentCondition !== ItemCondition.LAYAK_PAKAI) {
-            throw new ConflictException({
-              message: `Kondisi unit ${unit.inventoryCode} tidak layak pakai (${unit.currentCondition})`,
-              code: 'UNIT_NOT_USABLE',
-              details: [unit.id],
-            });
-          }
-          const conflict = await this.findOverlappingBooking(
+          await this.assertUnitSelectable(
             manager,
-            unit.id,
+            unit,
+            item.itemType,
             request,
           );
-          if (conflict) {
-            throw new ConflictException({
-              message: `Unit ${unit.inventoryCode} sudah di-booking request lain pada waktu yang overlap`,
-              code: 'BOOKING_CONFLICT',
-              details: [unit.id],
-            });
-          }
         }
         selectedUnits.set(item.id, chosen);
       }
@@ -428,6 +398,193 @@ export class HandoversService {
       );
     }
     return HandoverResponseDto.from(record);
+  }
+
+  /**
+   * Unit yang boleh dipilih SAPRAS untuk satu item permintaan.
+   * Aturannya sama dengan validasi saat POST /handovers: tipe sama, tidak
+   * terarsip, AVAILABLE, kondisi LAYAK_PAKAI, dan tidak dibooking request lain
+   * pada periode yang overlap.
+   */
+  async listEligibleUnits(
+    requestItemId: string,
+  ): Promise<EligibleHandoverUnitsResponseDto> {
+    const item = await this.findHandoverRequestItem(requestItemId);
+    const units = await this.eligibleUnitsQuery(item).getMany();
+    return {
+      requestId: item.requestId,
+      requestItemId: item.id,
+      itemTypeId: item.itemTypeId,
+      itemTypeName: item.itemType.name,
+      quantityRequested: item.quantityRequested,
+      units: units.map(EligibleHandoverUnitDto.from),
+    };
+  }
+
+  /**
+   * Validasi barcode hasil scan/input manual pada konteks item permintaan.
+   * Hanya membaca; status unit dan handover tidak diubah di sini.
+   */
+  async resolveBarcodeForHandover(
+    requestItemId: string,
+    barcode: string,
+  ): Promise<ResolvedHandoverUnitResponseDto> {
+    const value = normalizeBarcode(barcode ?? '');
+    if (!value) {
+      throw new BadRequestException('Barcode wajib diisi');
+    }
+
+    const item = await this.findHandoverRequestItem(requestItemId);
+    const unit = await this.dataSource.manager.findOne(InventoryUnit, {
+      where: { barcode: value, deletedAt: IsNull() },
+      relations: { itemType: true, location: true },
+    });
+    if (!unit) {
+      throw new NotFoundException({
+        message: `Barcode ${value} tidak terdaftar pada unit inventaris aktif`,
+        code: 'BARCODE_NOT_FOUND',
+      });
+    }
+
+    await this.assertUnitSelectable(
+      this.dataSource.manager,
+      unit,
+      item.itemType,
+      item.request,
+    );
+
+    const eligible = await this.eligibleUnitsQuery(item)
+      .andWhere('u.id = :unitId', { unitId: unit.id })
+      .getOne();
+    if (!eligible) {
+      throw new ConflictException({
+        message: `Unit ${unit.inventoryCode} tidak memenuhi syarat handover saat ini`,
+        code: 'UNIT_NOT_ELIGIBLE',
+        details: [unit.id],
+      });
+    }
+
+    return {
+      requestId: item.requestId,
+      requestItemId: item.id,
+      quantityRequested: item.quantityRequested,
+      unit: EligibleHandoverUnitDto.from(eligible),
+    };
+  }
+
+  /** Item permintaan PER_UNIT pada request APPROVED (konteks handover). */
+  private async findHandoverRequestItem(
+    requestItemId: string,
+  ): Promise<BorrowRequestItem> {
+    const item = await this.dataSource.manager.findOne(BorrowRequestItem, {
+      where: { id: requestItemId },
+      relations: { itemType: true, request: true },
+    });
+    if (!item) {
+      throw new NotFoundException('Item permintaan tidak ditemukan');
+    }
+    if (item.itemType.itemClass !== ItemClass.PER_UNIT) {
+      throw new ConflictException({
+        message: `Item ${item.itemType.name} bukan barang per unit dan tidak memerlukan scan barcode`,
+        code: 'NOT_PER_UNIT',
+      });
+    }
+    if (item.request.status !== BorrowRequestStatus.APPROVED) {
+      throw new ConflictException({
+        message: `Request berstatus ${item.request.status} dan tidak dapat diserahkan`,
+        code: 'INVALID_STATUS',
+      });
+    }
+    return item;
+  }
+
+  /** Query unit yang layak untuk item permintaan (tanpa paginasi). */
+  private eligibleUnitsQuery(
+    item: BorrowRequestItem,
+  ): SelectQueryBuilder<InventoryUnit> {
+    return this.dataSource.manager
+      .createQueryBuilder(InventoryUnit, 'u')
+      .leftJoinAndSelect('u.itemType', 't')
+      .leftJoinAndSelect('u.location', 'l')
+      .where('u.deletedAt IS NULL')
+      .andWhere('u.itemTypeId = :itemTypeId', { itemTypeId: item.itemTypeId })
+      .andWhere('u.availabilityStatus = :available', {
+        available: AvailabilityStatus.AVAILABLE,
+      })
+      .andWhere('u.currentCondition = :layakPakai', {
+        layakPakai: ItemCondition.LAYAK_PAKAI,
+      })
+      .andWhere(
+        `NOT EXISTS (
+          SELECT 1 FROM item_bookings b
+          WHERE b.inventory_unit_id = u.id
+            AND b.request_id <> :requestId
+            AND b.status IN (:...blockingStatuses)
+            AND b.start_at < :endAt
+            AND b.end_at > :startAt
+        )`,
+        {
+          requestId: item.requestId,
+          blockingStatuses: BLOCKING_BOOKING_STATUSES,
+          startAt: item.request.startAt,
+          endAt: item.request.endAt,
+        },
+      )
+      .orderBy('u.inventoryCode', 'ASC');
+  }
+
+  /**
+   * Validasi unit yang dipilih/dipindai. Dipakai bersama oleh handover dan
+   * resolusi barcode agar kedua jalur memakai aturan yang identik.
+   */
+  private async assertUnitSelectable(
+    manager: EntityManager,
+    unit: InventoryUnit,
+    itemType: ItemType,
+    request: BorrowRequest,
+  ): Promise<void> {
+    if (!unit || unit.deletedAt) {
+      throw new NotFoundException(`Unit inventaris ${unit?.id} tidak ditemukan`);
+    }
+    if (unit.itemTypeId !== itemType.id) {
+      throw new ConflictException({
+        message: `Unit ${unit.inventoryCode} bukan tipe barang ${itemType.name}`,
+        code: 'INVENTORY_UNIT_TYPE_MISMATCH',
+        details: [unit.id],
+      });
+    }
+    if (unit.availabilityStatus === AvailabilityStatus.BORROWED) {
+      throw new ConflictException({
+        message: `Unit ${unit.inventoryCode} sedang dipinjam`,
+        code: 'UNIT_NOT_USABLE',
+        details: [unit.id],
+      });
+    }
+    if (
+      unit.availabilityStatus === AvailabilityStatus.REPAIR ||
+      unit.availabilityStatus === AvailabilityStatus.UNAVAILABLE
+    ) {
+      throw new ConflictException({
+        message: `Unit ${unit.inventoryCode} tidak tersedia (${unit.availabilityStatus})`,
+        code: 'UNIT_NOT_USABLE',
+        details: [unit.id],
+      });
+    }
+    if (unit.currentCondition !== ItemCondition.LAYAK_PAKAI) {
+      throw new ConflictException({
+        message: `Kondisi unit ${unit.inventoryCode} tidak layak pakai (${unit.currentCondition})`,
+        code: 'UNIT_NOT_USABLE',
+        details: [unit.id],
+      });
+    }
+    const conflict = await this.findOverlappingBooking(manager, unit.id, request);
+    if (conflict) {
+      throw new ConflictException({
+        message: `Unit ${unit.inventoryCode} sudah di-booking request lain pada waktu yang overlap`,
+        code: 'BOOKING_CONFLICT',
+        details: [unit.id],
+      });
+    }
   }
 
   /** Booking milik request lain yang overlap dengan periode request ini. */

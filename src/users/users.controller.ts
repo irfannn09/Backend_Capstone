@@ -16,7 +16,6 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { UserRole } from '../common/enums';
 import { CreateUserDto } from './dto/create-user.dto';
 import { ListUsersQueryDto } from './dto/list-users-query.dto';
-import { ResetPasswordDto } from './dto/reset-password.dto';
 import { UpdateUserStatusDto } from './dto/update-user-status.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { UsersService } from './users.service';
@@ -65,8 +64,9 @@ export class UsersController {
     return this.users.setStatus(id, dto.isActive, actingUserId);
   }
 
-  @Patch(':id/reset-password')
-  resetPassword(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ResetPasswordDto) {
-    return this.users.resetPassword(id, dto.newPassword);
+  @Post(':id/reset-password')
+  @HttpCode(HttpStatus.OK)
+  resetPassword(@Param('id', ParseUUIDPipe) id: string) {
+    return this.users.resetPassword(id);
   }
 }

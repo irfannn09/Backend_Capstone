@@ -1,5 +1,5 @@
 import { INestApplication } from '@nestjs/common';
-import * as request from 'supertest';
+import request = require('supertest');
 import { DataSource } from 'typeorm';
 import { BorrowRequestStatus, UserRole } from '../src/common/enums';
 import { BorrowRequest } from '../src/borrowings/entities/borrow-request.entity';
@@ -139,22 +139,161 @@ describe('User management (e2e)', () => {
     await asAdmin(http().patch(`/users/${me.id}/status`)).send({ isActive: false }).expect(400);
   });
 
-  it('reset password: password lama mati, must_change_password = true, validasi panjang', async () => {
-    await asAdmin(http().post('/users')).send({ ...siswa, nis: '5500', name: 'Reset' }).expect(201);
-    const id = (await asAdmin(http().get('/users?search=5500'))).body.data[0].id;
-    // user mengganti password sendiri dulu
-    const t = await loginAs(app, '5500', 'Rahasia123');
-    await http().post('/auth/change-password').set('Authorization', `Bearer ${t}`)
-      .send({ currentPassword: 'Rahasia123', newPassword: 'Sudahganti99' }).expect(200);
-    expect((await http().post('/auth/login').send({ identifier: '5500', password: 'Sudahganti99' })).body.mustChangePassword).toBe(false);
+  describe('reset password oleh Admin (POST /users/:id/reset-password)', () => {
+    it('alur lengkap: reset user aktif -> invalidasi token lama -> wajib ganti password -> login password baru, tanpa bocor di GET/DB', async () => {
+      const created = await asAdmin(http().post('/users'))
+        .send({ ...siswa, nis: '5500', name: 'Reset Target', className: 'XII-RPL' })
+        .expect(201);
+      const id = created.body.id as string;
 
-    await asAdmin(http().patch(`/users/${id}/reset-password`)).send({ newPassword: 'pendek' }).expect(400);
-    const res = await asAdmin(http().patch(`/users/${id}/reset-password`)).send({ newPassword: 'ResetAdmin123' }).expect(200);
-    expect(res.body.mustChangePassword).toBe(true);
-    expect(JSON.stringify(res.body)).not.toMatch(/ResetAdmin123|passwordHash/);
-    await http().post('/auth/login').send({ identifier: '5500', password: 'Sudahganti99' }).expect(401);
-    const login = await http().post('/auth/login').send({ identifier: '5500', password: 'ResetAdmin123' }).expect(200);
-    expect(login.body.mustChangePassword).toBe(true);
+      // User mengganti password awal agar must_change_password = false terlebih dahulu
+      const initialToken = await loginAs(app, '5500', 'Rahasia123');
+      const changedInitial = await http()
+        .post('/auth/change-password')
+        .set('Authorization', `Bearer ${initialToken}`)
+        .send({ currentPassword: 'Rahasia123', newPassword: 'Sudahganti99' })
+        .expect(200);
+      const oldValidToken = changedInitial.body.accessToken as string;
+      await http().get('/profiles/me').set('Authorization', `Bearer ${oldValidToken}`).expect(200);
+
+      // 1. Admin mereset password pengguna aktif
+      const resetRes = await asAdmin(http().post(`/users/${id}/reset-password`)).expect(200);
+      const tempPassword = resetRes.body.temporaryPassword as string;
+      expect(typeof tempPassword).toBe('string');
+      expect(tempPassword.length).toBeGreaterThanOrEqual(8);
+      expect(resetRes.body.mustChangePassword).toBe(true);
+      expect(resetRes.body.user).toMatchObject({
+        id,
+        name: 'Reset Target',
+        role: 'SISWA',
+        isActive: true,
+        mustChangePassword: true,
+        profile: { nis: '5500', className: 'XII-RPL', nik: null, subject: null },
+      });
+
+      // Sesi Admin tetap aktif setelah mereset pengguna lain
+      await asAdmin(http().get('/auth/me')).expect(200);
+
+      // 16. Password sementara tidak muncul di GET /users, GET /users/:id, dan tidak disimpan plaintext di DB
+      const detail = await asAdmin(http().get(`/users/${id}`)).expect(200);
+      expect(JSON.stringify(detail.body)).not.toContain(tempPassword);
+      expect(JSON.stringify(detail.body)).not.toMatch(/passwordHash|temporaryPassword/);
+      const listed = await asAdmin(http().get('/users?search=5500')).expect(200);
+      expect(JSON.stringify(listed.body)).not.toContain(tempPassword);
+      const stored = await app.get(DataSource).getRepository(User)
+        .createQueryBuilder('u')
+        .addSelect('u.passwordHash')
+        .where('u.id = :id', { id })
+        .getOneOrFail();
+      expect(stored.passwordHash).toMatch(/^\$2[aby]\$/);
+      expect(stored.passwordHash).not.toContain(tempPassword);
+      expect(stored.mustChangePassword).toBe(true);
+
+      // 15. Token lama langsung invalid setelah reset (termasuk /auth/me dan /auth/change-password)
+      await http().get('/auth/me').set('Authorization', `Bearer ${oldValidToken}`).expect(401);
+      await http().get('/profiles/me').set('Authorization', `Bearer ${oldValidToken}`).expect(401);
+      await http()
+        .post('/auth/change-password')
+        .set('Authorization', `Bearer ${oldValidToken}`)
+        .send({ currentPassword: tempPassword, newPassword: 'PasswordBaru789' })
+        .expect(401);
+
+      // 9. Password lama tidak dapat digunakan untuk login
+      await http().post('/auth/login').send({ identifier: '5500', password: 'Sudahganti99' }).expect(401);
+
+      // 8 & 10. Password sementara bisa login dan mustChangePassword = true
+      const tempLogin = await http()
+        .post('/auth/login')
+        .send({ identifier: '5500', password: tempPassword })
+        .expect(200);
+      expect(tempLogin.body.mustChangePassword).toBe(true);
+      const tempToken = tempLogin.body.accessToken as string;
+
+      // 11. Pengguna tidak dapat mengakses fitur utama sebelum mengganti password
+      const blockedProfile = await http()
+        .get('/profiles/me')
+        .set('Authorization', `Bearer ${tempToken}`)
+        .expect(403);
+      expect(blockedProfile.body.code).toBe('MUST_CHANGE_PASSWORD');
+      await http().get('/item-types').set('Authorization', `Bearer ${tempToken}`).expect(403);
+      // Endpoint /auth/me tetap diizinkan selama wajib ganti password
+      await http().get('/auth/me').set('Authorization', `Bearer ${tempToken}`).expect(200);
+
+      // 12 & 13. Pengguna mengganti password -> must_change_password = false, dapat token baru
+      const changeRes = await http()
+        .post('/auth/change-password')
+        .set('Authorization', `Bearer ${tempToken}`)
+        .send({ currentPassword: tempPassword, newPassword: 'PasswordBaru789' })
+        .expect(200);
+      expect(changeRes.body.mustChangePassword).toBe(false);
+      expect(changeRes.body.accessToken).toEqual(expect.any(String));
+
+      // Token sementara sebelum ganti password sudah tidak berlaku; token baru bisa akses fitur normal
+      await http().get('/profiles/me').set('Authorization', `Bearer ${tempToken}`).expect(401);
+      await http()
+        .get('/profiles/me')
+        .set('Authorization', `Bearer ${changeRes.body.accessToken}`)
+        .expect(200);
+
+      // 14. Password baru dapat dipakai login (mustChangePassword = false), password sementara ditolak
+      await http().post('/auth/login').send({ identifier: '5500', password: tempPassword }).expect(401);
+      const newLogin = await http()
+        .post('/auth/login')
+        .send({ identifier: '5500', password: 'PasswordBaru789' })
+        .expect(200);
+      expect(newLogin.body.mustChangePassword).toBe(false);
+    });
+
+    it('SISWA, GURU, dan SAPRAS tidak dapat mereset password (403)', async () => {
+      const target = await seedUser(app, {
+        role: UserRole.SISWA,
+        nis: '5501',
+        className: 'XI-A',
+        mustChangePassword: false,
+      });
+      await seedUser(app, { role: UserRole.SISWA, nis: '5502', className: 'XI-B', mustChangePassword: false });
+      await seedUser(app, { role: UserRole.GURU, nik: '7502', subject: 'Fisika', mustChangePassword: false });
+      await seedUser(app, { role: UserRole.SAPRAS, email: 'sapras.reset@sekolah.id', mustChangePassword: false });
+
+      const siswaToken = await loginAs(app, '5502');
+      const guruToken = await loginAs(app, '7502');
+      const saprasToken = await loginAs(app, 'sapras.reset@sekolah.id');
+
+      await http().post(`/users/${target.id}/reset-password`).set('Authorization', `Bearer ${siswaToken}`).expect(403);
+      await http().post(`/users/${target.id}/reset-password`).set('Authorization', `Bearer ${guruToken}`).expect(403);
+      await http().post(`/users/${target.id}/reset-password`).set('Authorization', `Bearer ${saprasToken}`).expect(403);
+      await http().post(`/users/${target.id}/reset-password`).expect(401);
+    });
+
+    it('menolak user tidak ditemukan (404), user sudah dihapus (404), dan user nonaktif (400 tanpa mengaktifkan kembali)', async () => {
+      // 5. Tidak ditemukan
+      await asAdmin(http().post('/users/3b241101-e2bb-4255-8caf-4136c566a962/reset-password')).expect(404);
+      await asAdmin(http().post('/users/bukan-uuid/reset-password')).expect(400);
+
+      // 6. User sudah dihapus (soft delete)
+      const deletedTarget = await seedUser(app, {
+        role: UserRole.SISWA,
+        nis: '5503',
+        className: 'XI-C',
+        mustChangePassword: false,
+      });
+      await asAdmin(http().delete(`/users/${deletedTarget.id}`)).expect(204);
+      await asAdmin(http().post(`/users/${deletedTarget.id}/reset-password`)).expect(404);
+
+      // 7. User nonaktif ditolak dan TIDAK diaktifkan kembali
+      const inactiveTarget = await seedUser(app, {
+        role: UserRole.GURU,
+        nik: '7504',
+        subject: 'Kimia',
+        isActive: false,
+        mustChangePassword: false,
+      });
+      await asAdmin(http().post(`/users/${inactiveTarget.id}/reset-password`)).expect(400);
+
+      const stillInactive = await app.get(DataSource).getRepository(User).findOneByOrFail({ id: inactiveTarget.id });
+      expect(stillInactive.isActive).toBe(false);
+      expect(stillInactive.mustChangePassword).toBe(false);
+    });
   });
 
   it('hapus user tanpa riwayat: hilang dari list, login ditolak, hapus ulang ditolak', async () => {

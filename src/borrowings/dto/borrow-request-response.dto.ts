@@ -3,17 +3,17 @@ import { approvalDeadline } from '../borrowings.constants';
 
 /** Response request. Tidak memuat face_template maupun data sensitif user. */
 export class BorrowRequestResponseDto {
-  id: string;
-  requestCode: string;
-  status: string;
-  startAt: Date;
-  endAt: Date;
-  purpose: string;
+  id!: string;
+  requestCode!: string;
+  status!: string;
+  startAt!: Date;
+  endAt!: Date;
+  purpose!: string;
   /** created_at + 2 jam. */
-  approvalDeadline: Date;
-  createdAt: Date;
-  updatedAt: Date;
-  requester: {
+  approvalDeadline!: Date;
+  createdAt!: Date;
+  updatedAt!: Date;
+  requester!: {
     id: string;
     name: string;
     nis: string | null;
@@ -21,7 +21,7 @@ export class BorrowRequestResponseDto {
     className: string | null;
     subject: string | null;
   } | null;
-  items: Array<{
+  items!: Array<{
     id: string;
     quantityRequested: number;
     quantityHandedOver: number | null;
@@ -29,14 +29,14 @@ export class BorrowRequestResponseDto {
     itemType: { id: string; name: string; itemClass: string; unitName: string } | null;
   }>;
   /** Unit fisik yang di-booking Sapras saat approval (kosong sebelum approved). */
-  bookings: Array<{
+  bookings!: Array<{
     id: string;
     status: string;
     startAt: Date;
     endAt: Date;
     inventoryUnit: { id: string; inventoryCode: string; barcode: string; serialNumber: string | null; itemTypeId: string } | null;
   }>;
-  faceVerification: { status: string; verifiedAt: Date | null } | null;
+  faceVerification!: { status: string; verifiedAt: Date | null } | null;
 
   static from(r: BorrowRequest): BorrowRequestResponseDto {
     const latestFace = [...(r.faceVerifications ?? [])].sort(

@@ -17,10 +17,10 @@ import { ReturnItem } from './return-item.entity';
 @Entity('return_records')
 export class ReturnRecord {
   @PrimaryGeneratedColumn('uuid')
-  id: string;
+  id!: string;
 
   @Column({ name: 'request_id', type: 'uuid' })
-  requestId: string;
+  requestId!: string;
 
   // UNIQUE pada request_id dibuat otomatis oleh relasi OneToOne.
   @OneToOne(() => BorrowRequest, (request) => request.returnRecord, {
@@ -28,28 +28,28 @@ export class ReturnRecord {
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'request_id' })
-  request: Relation<BorrowRequest>;
+  request!: Relation<BorrowRequest>;
 
   @Index()
   @Column({ name: 'returned_by', type: 'uuid' })
-  returnedBy: string;
+  returnedBy!: string;
 
   @ManyToOne(() => User, (user) => user.returnsReceived, {
     nullable: false,
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'returned_by' })
-  returnedByUser: Relation<User>;
+  returnedByUser!: Relation<User>;
 
   @Column({ name: 'returned_at', type: 'timestamptz', default: () => 'now()' })
-  returnedAt: Date;
+  returnedAt!: Date;
 
   @Column({ type: 'text', nullable: true })
-  notes: string | null;
+  notes!: string | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
-  createdAt: Date;
+  createdAt!: Date;
 
   @OneToMany(() => ReturnItem, (item) => item.return)
-  items: Relation<ReturnItem[]>;
+  items!: Relation<ReturnItem[]>;
 }

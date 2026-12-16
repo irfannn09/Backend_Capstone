@@ -7,7 +7,6 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import {
   Paginated,
-  PaginationQueryDto,
   toPaginated,
 } from '../common/dto/pagination-query.dto';
 import { ItemClass, StockMovementType } from '../common/enums';
@@ -17,10 +16,18 @@ import { StockMovement } from '../stock/entities/stock-movement.entity';
 import {
   AdjustConsumableStockDto,
   CreateConsumableStockDto,
+  ExportConsumableStocksQueryDto,
+  ListConsumableStockMovementsQueryDto,
   ListConsumableStocksQueryDto,
   UpdateConsumableStockDto,
 } from './dto/consumable-stock.dto';
 import { ConsumableStock } from './entities/consumable-stock.entity';
+
+/** Movement + stok sebelum/sesudah bila dapat direkonstruksi dengan pasti. */
+export type StockMovementWithBalance = StockMovement & {
+  stockBefore: number | null;
+  stockAfter: number | null;
+};
 
 @Injectable()
 export class ConsumableStocksService {
@@ -82,20 +89,48 @@ export class ConsumableStocksService {
   async findAll(
     query: ListConsumableStocksQueryDto,
   ): Promise<Paginated<ConsumableStock>> {
-    const qb = this.repo
-      .createQueryBuilder('s')
-      .leftJoinAndSelect('s.itemType', 't');
-    if (query.itemTypeId)
-      qb.andWhere('s.itemTypeId = :tid', { tid: query.itemTypeId });
-    if (query.lowStock) qb.andWhere('s.currentStock <= s.minimumStock');
-    if (query.search) {
-      qb.andWhere('t.name ILIKE :q', { q: `%${escapeLike(query.search)}%` });
-    }
+    const qb = this.buildListQuery(query);
     qb.orderBy('t.name', 'ASC')
       .skip((query.page - 1) * query.limit)
       .take(query.limit);
     const [data, total] = await qb.getManyAndCount();
     return toPaginated(data, total, query.page, query.limit);
+  }
+
+  /**
+   * Seluruh stok yang cocok dengan filter UI (tanpa pagination) untuk ekspor.
+   * Pencarian mengikuti UI: nama bahan, spesifikasi, atau kategori.
+   */
+  async findAllForExport(
+    query: ExportConsumableStocksQueryDto,
+  ): Promise<ConsumableStock[]> {
+    const qb = this.buildListQuery(query, query.stockStatus);
+    return qb.orderBy('t.name', 'ASC').getMany();
+  }
+
+  private buildListQuery(
+    query: ListConsumableStocksQueryDto,
+    stockStatus?: ExportConsumableStocksQueryDto['stockStatus'],
+  ) {
+    const qb = this.repo
+      .createQueryBuilder('s')
+      .leftJoinAndSelect('s.itemType', 't')
+      .leftJoinAndSelect('t.category', 'c');
+    if (query.itemTypeId)
+      qb.andWhere('s.itemTypeId = :tid', { tid: query.itemTypeId });
+    if (query.lowStock) qb.andWhere('s.currentStock <= s.minimumStock');
+    if (stockStatus === 'LOW') {
+      qb.andWhere('s.currentStock <= s.minimumStock');
+    } else if (stockStatus === 'SAFE') {
+      qb.andWhere('s.currentStock > s.minimumStock');
+    }
+    if (query.search) {
+      qb.andWhere(
+        '(t.name ILIKE :q OR t.description ILIKE :q OR c.name ILIKE :q)',
+        { q: `%${escapeLike(query.search)}%` },
+      );
+    }
+    return qb;
   }
 
   async findOne(id: string): Promise<ConsumableStock> {
@@ -225,18 +260,103 @@ export class ConsumableStocksService {
   /** Riwayat perubahan stok (stock_movements) untuk satu consumable stock. */
   async findMovements(
     id: string,
-    query: PaginationQueryDto,
-  ): Promise<Paginated<StockMovement>> {
-    await this.findOne(id);
+    query: ListConsumableStockMovementsQueryDto,
+  ): Promise<Paginated<StockMovementWithBalance>> {
+    const stock = await this.findOne(id);
+    const [all, balances] = await Promise.all([
+      this.loadMovements(id),
+      this.buildMovementBalances(stock),
+    ]);
 
-    const [data, total] = await this.dataSource
-      .getRepository(StockMovement)
-      .findAndCount({
-        where: { consumableStockId: id },
-        order: { createdAt: 'DESC' },
-        skip: (query.page - 1) * query.limit,
-        take: query.limit,
-      });
+    const filtered = query.type
+      ? all.filter((movement) => movement.type === query.type)
+      : all;
+    const total = filtered.length;
+    const start = (query.page - 1) * query.limit;
+    const data = filtered.slice(start, start + query.limit).map((movement) =>
+      this.withBalance(movement, balances),
+    );
     return toPaginated(data, total, query.page, query.limit);
+  }
+
+  /**
+   * Seluruh movement untuk ekspor (tanpa pagination), dengan stok
+   * sebelum/sesudah bila urutannya deterministik.
+   */
+  async findMovementsForExport(
+    stock: ConsumableStock,
+    type?: StockMovementType,
+  ): Promise<StockMovementWithBalance[]> {
+    const [all, balances] = await Promise.all([
+      this.loadMovements(stock.id),
+      this.buildMovementBalances(stock),
+    ]);
+    return all
+      .filter((movement) => !type || movement.type === type)
+      .map((movement) => this.withBalance(movement, balances));
+  }
+
+  private loadMovements(stockId: string): Promise<StockMovement[]> {
+    return this.dataSource.getRepository(StockMovement).find({
+      where: { consumableStockId: stockId },
+      relations: { createdByUser: true },
+      // Terbaru dulu; id sebagai tie-break agar urutan stabil.
+      order: { createdAt: 'DESC', id: 'DESC' },
+    });
+  }
+
+  private withBalance(
+    movement: StockMovement,
+    balances: Map<string, { before: number; after: number }>,
+  ): StockMovementWithBalance {
+    const balance = balances.get(movement.id);
+    return Object.assign(movement, {
+      stockBefore: balance?.before ?? null,
+      stockAfter: balance?.after ?? null,
+    });
+  }
+
+  /**
+   * Rekonstruksi stok sebelum/sesudah dari seluruh movement + current_stock.
+   *
+   * Hanya dianggap pasti bila tidak ada dua movement dengan timestamp identik
+   * (urutan antar keduanya tidak dapat dipastikan) dan stok awal hasil hitung
+   * tidak negatif. Bila tidak pasti, nilai null dikembalikan dan tidak
+   * ditampilkan/diisi, bukan dikarang.
+   */
+  private async buildMovementBalances(
+    stock: ConsumableStock,
+  ): Promise<Map<string, { before: number; after: number }>> {
+    const repo = this.dataSource.getRepository(StockMovement);
+    const all = await repo.find({
+      where: { consumableStockId: stock.id },
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
+
+    const result = new Map<string, { before: number; after: number }>();
+    if (all.length === 0) return result;
+
+    const timestamps = new Set<number>();
+    for (const movement of all) {
+      const time = movement.createdAt.getTime();
+      if (timestamps.has(time)) return result; // ambigu, jangan mengarang
+      timestamps.add(time);
+    }
+
+    const delta = (movement: StockMovement) =>
+      movement.type === StockMovementType.STOCK_IN
+        ? movement.quantity
+        : -movement.quantity;
+    const netChange = all.reduce((sum, movement) => sum + delta(movement), 0);
+    let running = stock.currentStock - netChange;
+    if (running < 0) return result; // snapshot tidak konsisten
+
+    for (const movement of all) {
+      const before = running;
+      running += delta(movement);
+      result.set(movement.id, { before, after: running });
+    }
+    if (running !== stock.currentStock) return result;
+    return result;
   }
 }

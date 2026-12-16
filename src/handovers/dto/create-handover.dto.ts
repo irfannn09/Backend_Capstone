@@ -17,7 +17,7 @@ import { Trim } from '../../common/decorators/trim.decorator';
 export class HandoverItemSelectionDto {
   @IsNotEmpty({ message: 'ID item permintaan tidak boleh kosong' })
   @IsUUID('all', { message: 'ID item permintaan harus berupa UUID yang valid' })
-  requestItemId: string;
+  requestItemId!: string;
 
   @IsArray({ message: 'Daftar unit inventaris harus berupa array' })
   @ArrayMinSize(1, { message: 'Minimal pilih 1 unit inventaris' })
@@ -27,13 +27,13 @@ export class HandoverItemSelectionDto {
     each: true,
     message: 'Setiap ID unit inventaris harus berupa UUID yang valid',
   })
-  inventoryUnitIds: string[];
+  inventoryUnitIds!: string[];
 }
 
 export class CreateHandoverDto {
   @IsNotEmpty({ message: 'ID peminjaman tidak boleh kosong' })
   @IsUUID('all', { message: 'ID peminjaman harus berupa UUID yang valid' })
-  requestId: string;
+  requestId!: string;
 
   /** Wajib untuk PER_UNIT; CONSUMABLE tidak perlu dipilih unit fisiknya. */
   @IsArray({ message: 'Daftar pilihan unit harus berupa array' })

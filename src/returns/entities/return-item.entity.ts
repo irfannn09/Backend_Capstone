@@ -23,37 +23,37 @@ import { ReturnRecord } from './return-record.entity';
 @Unique('UQ_return_items_return_handover_item', ['returnId', 'handoverItemId'])
 export class ReturnItem {
   @PrimaryGeneratedColumn('uuid')
-  id: string;
+  id!: string;
 
   // Index untuk return_id sudah tercakup oleh unique constraint komposit di atas.
   @Column({ name: 'return_id', type: 'uuid' })
-  returnId: string;
+  returnId!: string;
 
   @ManyToOne(() => ReturnRecord, (record) => record.items, {
     nullable: false,
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'return_id' })
-  return: Relation<ReturnRecord>;
+  return!: Relation<ReturnRecord>;
 
   @Index()
   @Column({ name: 'handover_item_id', type: 'uuid' })
-  handoverItemId: string;
+  handoverItemId!: string;
 
   @ManyToOne(() => HandoverItem, (item) => item.returnItems, {
     nullable: false,
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'handover_item_id' })
-  handoverItem: Relation<HandoverItem>;
+  handoverItem!: Relation<HandoverItem>;
 
   /** Kondisi saat barang diterima kembali (sumber data klasifikasi unit). */
   @Column({ name: 'return_condition', type: 'enum', enum: ItemCondition })
-  returnCondition: ItemCondition;
+  returnCondition!: ItemCondition;
 
   @Column({ type: 'text', nullable: true })
-  notes: string | null;
+  notes!: string | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
-  createdAt: Date;
+  createdAt!: Date;
 }

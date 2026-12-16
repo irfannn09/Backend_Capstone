@@ -1,23 +1,23 @@
 import { User } from '../entities/user.entity';
 
 export class ProfileSummaryDto {
-  nis: string | null;
-  nik: string | null;
-  className: string | null;
-  subject: string | null;
+  nis!: string | null;
+  nik!: string | null;
+  className!: string | null;
+  subject!: string | null;
 }
 
 /** Bentuk response user. SENGAJA tidak memuat password_hash maupun face_template. */
 export class UserResponseDto {
-  id: string;
-  name: string;
-  email: string | null;
-  role: string;
-  isActive: boolean;
-  mustChangePassword: boolean;
-  profile: ProfileSummaryDto | null;
-  createdAt: Date;
-  updatedAt: Date;
+  id!: string;
+  name!: string;
+  email!: string | null;
+  role!: string;
+  isActive!: boolean;
+  mustChangePassword!: boolean;
+  profile!: ProfileSummaryDto | null;
+  createdAt!: Date;
+  updatedAt!: Date;
 
   static from(user: User): UserResponseDto {
     return {

@@ -5,7 +5,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  IsNull,
+  Repository,
+  SelectQueryBuilder,
+} from 'typeorm';
 import { Paginated, toPaginated } from '../common/dto/pagination-query.dto';
 import {
   AvailabilityStatus,
@@ -118,32 +124,49 @@ export class InventoryUnitsService {
   }
 
   async findAll(query: ListInventoryUnitsQueryDto): Promise<Paginated<InventoryUnit>> {
-    const qb = this.repo
-      .createQueryBuilder('u')
-      .leftJoinAndSelect('u.itemType', 't')
-      .leftJoinAndSelect('u.location', 'l')
-      .where('u.deletedAt IS NULL');
-
-    if (query.itemTypeId) qb.andWhere('u.itemTypeId = :tid', { tid: query.itemTypeId });
-    if (query.locationId) qb.andWhere('u.locationId = :lid', { lid: query.locationId });
-    if (query.availabilityStatus) {
-      qb.andWhere('u.availabilityStatus = :av', { av: query.availabilityStatus });
-    }
-    if (query.currentCondition) {
-      qb.andWhere('u.currentCondition = :cc', { cc: query.currentCondition });
-    }
-    if (query.search) {
-      qb.andWhere(
-        '(u.inventoryCode ILIKE :s OR u.barcode ILIKE :s OR u.serialNumber ILIKE :s)',
-        { s: `%${escapeLike(query.search)}%` },
-      );
-    }
-    qb.orderBy('u.inventoryCode', 'ASC')
+    const qb = this.buildFilteredQuery(query)
+      .orderBy('u.inventoryCode', 'ASC')
       .skip((query.page - 1) * query.limit)
       .take(query.limit);
 
     const [data, total] = await qb.getManyAndCount();
     return toPaginated(data, total, query.page, query.limit);
+  }
+
+  /**
+   * Seluruh unit aktif yang cocok dengan filter katalog (tanpa paginasi).
+   * Dipakai ekspor Excel agar file berisi semua baris yang sesuai filter,
+   * bukan hanya halaman yang sedang tampil.
+   */
+  async findAllForExport(
+    query: ListInventoryUnitsQueryDto,
+  ): Promise<InventoryUnit[]> {
+    return this.buildFilteredQuery(query, { includeRelationNames: true })
+      .orderBy('u.inventoryCode', 'ASC')
+      .getMany();
+  }
+
+  /**
+   * Cari unit berdasarkan barcode tersimpan (scan kamera / input manual).
+   * Barcode adalah nilai otoritatif di database; unit terarsip tidak ditemukan.
+   */
+  async findByBarcode(barcode: string): Promise<InventoryUnit> {
+    const value = normalizeBarcode(barcode ?? '');
+    if (!value) {
+      throw new BadRequestException('Barcode wajib diisi');
+    }
+
+    const unit = await this.repo.findOne({
+      where: { barcode: value, deletedAt: IsNull() },
+      relations: { itemType: { category: true }, location: true },
+    });
+    if (!unit) {
+      throw new NotFoundException({
+        message: `Tidak ada unit inventaris dengan barcode ${value}`,
+        code: 'BARCODE_NOT_FOUND',
+      });
+    }
+    return unit;
   }
 
   async findOne(id: string): Promise<InventoryUnit> {
@@ -495,6 +518,49 @@ export class InventoryUnitsService {
       );
     }
     throw error;
+  }
+
+  private buildFilteredQuery(
+    query: ListInventoryUnitsQueryDto,
+    options: { includeRelationNames?: boolean } = {},
+  ): SelectQueryBuilder<InventoryUnit> {
+    const qb = this.repo
+      .createQueryBuilder('u')
+      .leftJoinAndSelect('u.itemType', 't')
+      .leftJoinAndSelect('u.location', 'l')
+      .where('u.deletedAt IS NULL');
+
+    if (query.itemTypeId) {
+      qb.andWhere('u.itemTypeId = :tid', { tid: query.itemTypeId });
+    }
+    if (query.locationId) {
+      qb.andWhere('u.locationId = :lid', { lid: query.locationId });
+    }
+    if (query.availabilityStatus) {
+      qb.andWhere('u.availabilityStatus = :av', { av: query.availabilityStatus });
+    }
+    if (query.currentCondition) {
+      qb.andWhere('u.currentCondition = :cc', { cc: query.currentCondition });
+    }
+    if (query.search) {
+      // Pencarian katalog mencakup kode, barcode, dan nomor seri. Ekspor juga
+      // mencocokkan nama barang/kategori/lokasi agar hasil file sama dengan
+      // filter yang terlihat di UI (UI memfilter nama & lokasi di klien).
+      const clauses = [
+        'u.inventoryCode ILIKE :s',
+        'u.barcode ILIKE :s',
+        'u.serialNumber ILIKE :s',
+      ];
+      if (options.includeRelationNames) {
+        qb.leftJoinAndSelect('t.category', 'c');
+        clauses.push('t.name ILIKE :s', 'c.name ILIKE :s', 'l.name ILIKE :s');
+      }
+      qb.andWhere(`(${clauses.join(' OR ')})`, {
+        s: `%${escapeLike(query.search)}%`,
+      });
+    }
+
+    return qb;
   }
 
   private async assertUnique(code?: string, barcode?: string, excludeId?: string): Promise<void> {

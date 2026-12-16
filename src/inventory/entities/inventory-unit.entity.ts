@@ -25,38 +25,38 @@ import { HandoverItem } from '../../handovers/entities/handover-item.entity';
 @Entity('inventory_units')
 export class InventoryUnit {
   @PrimaryGeneratedColumn('uuid')
-  id: string;
+  id!: string;
 
   @Index()
   @Column({ name: 'item_type_id', type: 'uuid' })
-  itemTypeId: string;
+  itemTypeId!: string;
 
   @ManyToOne(() => ItemType, (itemType) => itemType.inventoryUnits, {
     nullable: false,
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'item_type_id' })
-  itemType: Relation<ItemType>;
+  itemType!: Relation<ItemType>;
 
   @Index()
   @Column({ name: 'location_id', type: 'uuid' })
-  locationId: string;
+  locationId!: string;
 
   @ManyToOne(() => Location, (location) => location.inventoryUnits, {
     nullable: false,
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'location_id' })
-  location: Relation<Location>;
+  location!: Relation<Location>;
 
   @Column({ name: 'inventory_code', type: 'varchar', length: 100, unique: true })
-  inventoryCode: string;
+  inventoryCode!: string;
 
   @Column({ name: 'serial_number', type: 'varchar', length: 150, nullable: true })
-  serialNumber: string | null;
+  serialNumber!: string | null;
 
   @Column({ type: 'varchar', length: 150, unique: true })
-  barcode: string;
+  barcode!: string;
 
   @Column({
     name: 'current_condition',
@@ -64,7 +64,7 @@ export class InventoryUnit {
     enum: ItemCondition,
     default: ItemCondition.LAYAK_PAKAI,
   })
-  currentCondition: ItemCondition;
+  currentCondition!: ItemCondition;
 
   @Index()
   @Column({
@@ -73,13 +73,13 @@ export class InventoryUnit {
     enum: AvailabilityStatus,
     default: AvailabilityStatus.AVAILABLE,
   })
-  availabilityStatus: AvailabilityStatus;
+  availabilityStatus!: AvailabilityStatus;
 
   @Column({ name: 'purchase_date', type: 'date', nullable: true })
-  purchaseDate: string | null;
+  purchaseDate!: string | null;
 
   @Column({ type: 'text', nullable: true })
-  notes: string | null;
+  notes!: string | null;
 
   /**
    * Soft delete: diisi saat unit dihapus tetapi memiliki riwayat (booking,
@@ -88,20 +88,20 @@ export class InventoryUnit {
    * Sengaja bukan @DeleteDateColumn agar relasi riwayat tetap memuat unit.
    */
   @Column({ name: 'deleted_at', type: 'timestamptz', nullable: true })
-  deletedAt: Date | null;
+  deletedAt!: Date | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
-  createdAt: Date;
+  createdAt!: Date;
 
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
-  updatedAt: Date;
+  updatedAt!: Date;
 
   @OneToMany(() => RepairRecord, (rr) => rr.inventoryUnit)
-  repairRecords: Relation<RepairRecord[]>;
+  repairRecords!: Relation<RepairRecord[]>;
 
   @OneToMany(() => ItemBooking, (booking) => booking.inventoryUnit)
-  bookings: Relation<ItemBooking[]>;
+  bookings!: Relation<ItemBooking[]>;
 
   @OneToMany(() => HandoverItem, (hi) => hi.inventoryUnit)
-  handoverItems: Relation<HandoverItem[]>;
+  handoverItems!: Relation<HandoverItem[]>;
 }

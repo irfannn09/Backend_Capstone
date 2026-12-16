@@ -13,24 +13,24 @@ import { ItemClass } from '../../common/enums';
 
 export class CreateItemTypeDto {
   @IsUUID('all', { message: 'Kategori barang harus berupa UUID yang valid' })
-  categoryId: string;
+  categoryId!: string;
 
   @Trim()
   @IsString({ message: 'Nama tipe barang harus berupa teks' })
   @IsNotEmpty({ message: 'Nama tipe barang tidak boleh kosong' })
   @MaxLength(150, { message: 'Nama tipe barang maksimal 150 karakter' })
-  name: string;
+  name!: string;
 
   @IsEnum(ItemClass, {
     message: 'Jenis barang harus salah satu dari: PER_UNIT, CONSUMABLE',
   })
-  itemClass: ItemClass;
+  itemClass!: ItemClass;
 
   @Trim()
   @IsString({ message: 'Satuan harus berupa teks' })
   @IsNotEmpty({ message: 'Satuan tidak boleh kosong' })
   @MaxLength(50, { message: 'Satuan maksimal 50 karakter' })
-  unitName: string;
+  unitName!: string;
 
   @IsOptional()
   @Trim()

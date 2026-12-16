@@ -2,13 +2,13 @@ import { Notification } from '../entities/notification.entity';
 
 /** Response notifikasi. Hanya data milik penerima yang dikembalikan. */
 export class NotificationResponseDto {
-  id: string;
-  title: string;
-  message: string;
-  type: string;
-  referenceId: string | null;
-  isRead: boolean;
-  createdAt: Date;
+  id!: string;
+  title!: string;
+  message!: string;
+  type!: string;
+  referenceId!: string | null;
+  isRead!: boolean;
+  createdAt!: Date;
 
   static from(n: Notification): NotificationResponseDto {
     return {

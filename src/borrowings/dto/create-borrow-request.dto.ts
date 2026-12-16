@@ -25,12 +25,12 @@ export const ISO_MESSAGE =
 /** Satu baris keranjang. User memilih tipe barang + jumlah; TIDAK memilih unit fisik. */
 export class BorrowItemDto {
   @IsUUID('all', { message: 'Tipe barang harus berupa UUID yang valid' })
-  itemTypeId: string;
+  itemTypeId!: string;
 
   @IsInt({ message: 'Jumlah harus berupa bilangan bulat' })
   @Min(1, { message: 'Jumlah minimal 1' })
   @Max(1000, { message: 'Jumlah maksimal 1000' })
-  quantity: number;
+  quantity!: number;
 
   @IsOptional()
   @Trim()
@@ -48,19 +48,19 @@ export class CreateBorrowRequestDto {
     message: 'Setiap barang pada daftar harus valid',
   })
   @Type(() => BorrowItemDto)
-  items: BorrowItemDto[];
+  items!: BorrowItemDto[];
 
   @Matches(ISO_WITH_TIMEZONE, { message: `startAt ${ISO_MESSAGE}` })
-  startAt: string;
+  startAt!: string;
 
   @Matches(ISO_WITH_TIMEZONE, { message: `endAt ${ISO_MESSAGE}` })
-  endAt: string;
+  endAt!: string;
 
   @Trim()
   @IsString({ message: 'Tujuan peminjaman harus berupa teks' })
   @IsNotEmpty({ message: 'Tujuan peminjaman tidak boleh kosong' })
   @MaxLength(1000, { message: 'Tujuan peminjaman maksimal 1000 karakter' })
-  purpose: string;
+  purpose!: string;
 
   /** Foto wajah (base64) untuk verifikasi. Diteruskan ke service face; tidak disimpan. */
   @IsString({ message: 'Foto wajah harus berupa teks base64' })
@@ -68,5 +68,5 @@ export class CreateBorrowRequestDto {
   @MaxLength(5_000_000, {
     message: 'Foto wajah terlalu besar (maksimal 5.000.000 karakter)',
   })
-  faceImage: string;
+  faceImage!: string;
 }

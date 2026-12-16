@@ -1,5 +1,5 @@
 import { INestApplication } from '@nestjs/common';
-import * as request from 'supertest';
+import request = require('supertest');
 import { DataSource } from 'typeorm';
 import { BorrowRequestItem } from '../src/borrowings/entities/borrow-request-item.entity';
 import { BorrowRequest } from '../src/borrowings/entities/borrow-request.entity';

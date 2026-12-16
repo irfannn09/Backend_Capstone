@@ -17,10 +17,10 @@ import { StockMovement } from '../../stock/entities/stock-movement.entity';
 @Check('CHK_consumable_stocks_minimum_stock', '"minimum_stock" >= 0')
 export class ConsumableStock {
   @PrimaryGeneratedColumn('uuid')
-  id: string;
+  id!: string;
 
   @Column({ name: 'item_type_id', type: 'uuid' })
-  itemTypeId: string;
+  itemTypeId!: string;
 
   // UNIQUE pada item_type_id dibuat otomatis oleh relasi OneToOne.
   @OneToOne(() => ItemType, (itemType) => itemType.consumableStock, {
@@ -28,17 +28,17 @@ export class ConsumableStock {
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'item_type_id' })
-  itemType: Relation<ItemType>;
+  itemType!: Relation<ItemType>;
 
   @Column({ name: 'current_stock', type: 'integer', default: 0 })
-  currentStock: number;
+  currentStock!: number;
 
   @Column({ name: 'minimum_stock', type: 'integer', default: 0 })
-  minimumStock: number;
+  minimumStock!: number;
 
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
-  updatedAt: Date;
+  updatedAt!: Date;
 
   @OneToMany(() => StockMovement, (sm) => sm.consumableStock)
-  movements: Relation<StockMovement[]>;
+  movements!: Relation<StockMovement[]>;
 }

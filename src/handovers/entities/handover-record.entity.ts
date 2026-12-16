@@ -17,10 +17,10 @@ import { HandoverItem } from './handover-item.entity';
 @Entity('handover_records')
 export class HandoverRecord {
   @PrimaryGeneratedColumn('uuid')
-  id: string;
+  id!: string;
 
   @Column({ name: 'request_id', type: 'uuid' })
-  requestId: string;
+  requestId!: string;
 
   // UNIQUE pada request_id dibuat otomatis oleh relasi OneToOne.
   @OneToOne(() => BorrowRequest, (request) => request.handoverRecord, {
@@ -28,28 +28,28 @@ export class HandoverRecord {
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'request_id' })
-  request: Relation<BorrowRequest>;
+  request!: Relation<BorrowRequest>;
 
   @Index()
   @Column({ name: 'handed_over_by', type: 'uuid' })
-  handedOverBy: string;
+  handedOverBy!: string;
 
   @ManyToOne(() => User, (user) => user.handovers, {
     nullable: false,
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'handed_over_by' })
-  handedOverByUser: Relation<User>;
+  handedOverByUser!: Relation<User>;
 
   @Column({ name: 'handed_over_at', type: 'timestamptz', default: () => 'now()' })
-  handedOverAt: Date;
+  handedOverAt!: Date;
 
   @Column({ type: 'text', nullable: true })
-  notes: string | null;
+  notes!: string | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
-  createdAt: Date;
+  createdAt!: Date;
 
   @OneToMany(() => HandoverItem, (item) => item.handover)
-  items: Relation<HandoverItem[]>;
+  items!: Relation<HandoverItem[]>;
 }

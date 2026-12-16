@@ -15,40 +15,40 @@ import { BorrowRequest } from '../../borrowings/entities/borrow-request.entity';
 @Entity('face_verifications')
 export class FaceVerification {
   @PrimaryGeneratedColumn('uuid')
-  id: string;
+  id!: string;
 
   @Index()
   @Column({ name: 'user_id', type: 'uuid' })
-  userId: string;
+  userId!: string;
 
   @ManyToOne(() => User, (user) => user.faceVerifications, {
     nullable: false,
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'user_id' })
-  user: Relation<User>;
+  user!: Relation<User>;
 
   @Index()
   @Column({ name: 'request_id', type: 'uuid' })
-  requestId: string;
+  requestId!: string;
 
   @ManyToOne(() => BorrowRequest, (br) => br.faceVerifications, {
     nullable: false,
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'request_id' })
-  request: Relation<BorrowRequest>;
+  request!: Relation<BorrowRequest>;
 
   @Column({
     type: 'enum',
     enum: FaceVerificationStatus,
     default: FaceVerificationStatus.PENDING,
   })
-  status: FaceVerificationStatus;
+  status!: FaceVerificationStatus;
 
   @Column({ name: 'verified_at', type: 'timestamptz', nullable: true })
-  verifiedAt: Date | null;
+  verifiedAt!: Date | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
-  createdAt: Date;
+  createdAt!: Date;
 }

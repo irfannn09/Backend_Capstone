@@ -7,7 +7,7 @@ export class CreateLocationDto {
   @IsString({ message: 'Nama lokasi harus berupa teks' })
   @IsNotEmpty({ message: 'Nama lokasi tidak boleh kosong' })
   @MaxLength(150, { message: 'Nama lokasi maksimal 150 karakter' })
-  name: string;
+  name!: string;
 
   @IsOptional()
   @Trim()

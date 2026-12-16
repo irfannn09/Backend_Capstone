@@ -25,35 +25,38 @@ import { Notification } from '../../notifications/entities/notification.entity';
 @Entity('users')
 export class User {
   @PrimaryGeneratedColumn('uuid')
-  id: string;
+  id!: string;
 
   @Index()
   @Column({ name: 'role_id', type: 'uuid' })
-  roleId: string;
+  roleId!: string;
 
   @ManyToOne(() => Role, (role) => role.users, {
     nullable: false,
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'role_id' })
-  role: Relation<Role>;
+  role!: Relation<Role>;
 
   @Column({ type: 'varchar', length: 150 })
-  name: string;
+  name!: string;
 
   /** Disimpan lowercase. UNIQUE; NULL boleh berulang (siswa/guru tanpa email). */
   @Column({ type: 'varchar', length: 255, nullable: true, unique: true })
-  email: string | null;
+  email!: string | null;
 
   // select:false -> tidak ikut ter-query kecuali diminta eksplisit (anti kebocoran).
   @Column({ name: 'password_hash', type: 'varchar', length: 255, select: false })
-  passwordHash: string;
+  passwordHash!: string;
 
   @Column({ name: 'must_change_password', type: 'boolean', default: false })
-  mustChangePassword: boolean;
+  mustChangePassword!: boolean;
+
+  @Column({ name: 'token_version', type: 'int', default: 0 })
+  tokenVersion!: number;
 
   @Column({ name: 'is_active', type: 'boolean', default: true })
-  isActive: boolean;
+  isActive!: boolean;
 
   /**
    * Soft delete: diisi saat Admin menghapus akun. User dengan deleted_at tidak
@@ -62,38 +65,38 @@ export class User {
    * Sengaja bukan @DeleteDateColumn agar relasi riwayat tetap memuat user ini.
    */
   @Column({ name: 'deleted_at', type: 'timestamptz', nullable: true })
-  deletedAt: Date | null;
+  deletedAt!: Date | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
-  createdAt: Date;
+  createdAt!: Date;
 
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
-  updatedAt: Date;
+  updatedAt!: Date;
 
   @OneToOne(() => Profile, (profile) => profile.user)
-  profile: Relation<Profile> | null;
+  profile!: Relation<Profile> | null;
 
   @OneToOne(() => FaceProfile, (faceProfile) => faceProfile.user)
-  faceProfile: Relation<FaceProfile> | null;
+  faceProfile!: Relation<FaceProfile> | null;
 
   @OneToMany(() => FaceVerification, (fv) => fv.user)
-  faceVerifications: Relation<FaceVerification[]>;
+  faceVerifications!: Relation<FaceVerification[]>;
 
   @OneToMany(() => BorrowRequest, (br) => br.user)
-  borrowRequests: Relation<BorrowRequest[]>;
+  borrowRequests!: Relation<BorrowRequest[]>;
 
   @OneToMany(() => RepairRecord, (rr) => rr.handler)
-  handledRepairs: Relation<RepairRecord[]>;
+  handledRepairs!: Relation<RepairRecord[]>;
 
   @OneToMany(() => HandoverRecord, (hr) => hr.handedOverByUser)
-  handovers: Relation<HandoverRecord[]>;
+  handovers!: Relation<HandoverRecord[]>;
 
   @OneToMany(() => ReturnRecord, (rr) => rr.returnedByUser)
-  returnsReceived: Relation<ReturnRecord[]>;
+  returnsReceived!: Relation<ReturnRecord[]>;
 
   @OneToMany(() => StockMovement, (sm) => sm.createdByUser)
-  stockMovements: Relation<StockMovement[]>;
+  stockMovements!: Relation<StockMovement[]>;
 
   @OneToMany(() => Notification, (n) => n.user)
-  notifications: Relation<Notification[]>;
+  notifications!: Relation<Notification[]>;
 }

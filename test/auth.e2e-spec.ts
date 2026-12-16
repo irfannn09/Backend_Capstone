@@ -1,6 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import * as request from 'supertest';
+import request = require('supertest');
 import { UserRole } from '../src/common/enums';
 import { createTestApp, loginAs, resetDatabase, seedUser } from './utils/test-app';
 
@@ -46,11 +46,12 @@ describe('Authentication & authorization (e2e)', () => {
       expect(admin.body.faceRegistrationRequired).toBe(false);
     });
 
-    it('JWT payload hanya userId + role (tanpa data sensitif)', async () => {
+    it('JWT payload hanya userId + role + tokenVersion (tanpa data sensitif)', async () => {
       const token = await loginAs(app, '1001');
       const payload = app.get(JwtService).decode(token) as Record<string, unknown>;
-      expect(Object.keys(payload).sort()).toEqual(['exp', 'iat', 'role', 'userId']);
+      expect(Object.keys(payload).sort()).toEqual(['exp', 'iat', 'role', 'tokenVersion', 'userId']);
       expect(payload.role).toBe('SISWA');
+      expect(payload.tokenVersion).toBe(0);
     });
 
     it('password salah dan user tidak ada -> 401 dengan pesan identik (anti enumerasi)', async () => {
@@ -155,10 +156,14 @@ describe('Authentication & authorization (e2e)', () => {
         .send({ currentPassword: 'Password123', newPassword: 'Password123' }).expect(400);
       await http().post('/auth/change-password').set('Authorization', `Bearer ${token}`)
         .send({ currentPassword: 'Password123', newPassword: 'pendek' }).expect(400);
-      await http().post('/auth/change-password').set('Authorization', `Bearer ${token}`)
+      const changed = await http().post('/auth/change-password').set('Authorization', `Bearer ${token}`)
         .send({ currentPassword: 'Password123', newPassword: 'PasswordBaru456' }).expect(200);
+      expect(changed.body.accessToken).toEqual(expect.any(String));
+      expect(changed.body.mustChangePassword).toBe(false);
 
-      await http().get('/profiles/me').set('Authorization', `Bearer ${token}`).expect(200);
+      // Token lama invalid setelah password diubah; token baru langsung bisa mengakses fitur normal.
+      await http().get('/profiles/me').set('Authorization', `Bearer ${token}`).expect(401);
+      await http().get('/profiles/me').set('Authorization', `Bearer ${changed.body.accessToken}`).expect(200);
       await http().post('/auth/login').send({ identifier: '1003', password: 'Password123' }).expect(401);
       const again = await http().post('/auth/login').send({ identifier: '1003', password: 'PasswordBaru456' }).expect(200);
       expect(again.body.mustChangePassword).toBe(false);

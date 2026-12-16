@@ -10,11 +10,16 @@ import { DataSource, IsNull, Not, Repository } from 'typeorm';
 import { UserRole } from '../common/enums';
 import { Paginated, toPaginated } from '../common/dto/pagination-query.dto';
 import { AuthenticatedUser } from '../common/interfaces/authenticated-user.interface';
-import { comparePassword, hashPassword } from '../common/utils/password.util';
+import {
+  comparePassword,
+  generateTemporaryPassword,
+  hashPassword,
+} from '../common/utils/password.util';
 import { escapeLike } from '../common/utils/sql.util';
 import { Profile } from '../profiles/entities/profile.entity';
 import { CreateUserDto } from './dto/create-user.dto';
 import { ListUsersQueryDto } from './dto/list-users-query.dto';
+import { ResetPasswordResponseDto } from './dto/reset-password-response.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { UserResponseDto } from './dto/user-response.dto';
 import { Role } from './entities/role.entity';
@@ -197,12 +202,56 @@ export class UsersService {
     if (!result.affected) throw new NotFoundException('User tidak ditemukan');
   }
 
-  async resetPassword(id: string, newPassword: string): Promise<UserResponseDto> {
-    const user = await this.getEntity(id);
-    user.passwordHash = await hashPassword(newPassword);
-    user.mustChangePassword = true; // password hasil reset wajib diganti
-    await this.users.save(user);
-    return UserResponseDto.from(user);
+  /**
+   * Reset password pengguna aktif oleh Admin.
+   * Membuat password sementara acak secara kriptografis, menyimpannya dalam bentuk hash,
+   * memaksa must_change_password = true, dan menaikkan token_version agar token lama invalid.
+   * Password sementara hanya dikembalikan satu kali melalui response ini.
+   */
+  async resetPassword(id: string): Promise<ResetPasswordResponseDto> {
+    const { temporaryPassword, user } = await this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(User);
+      const target = await repo.findOne({
+        where: { id, deletedAt: IsNull() },
+        relations: { role: true, profile: true },
+      });
+      if (!target) throw new NotFoundException('User tidak ditemukan');
+      if (!target.isActive) {
+        throw new BadRequestException(
+          'Tidak dapat mereset password pengguna yang tidak aktif',
+        );
+      }
+
+      const tempPassword = generateTemporaryPassword();
+      const passwordHash = await hashPassword(tempPassword);
+      const nextTokenVersion = target.tokenVersion + 1;
+
+      const result = await repo.update(
+        { id: target.id, isActive: true, deletedAt: IsNull() },
+        {
+          passwordHash,
+          mustChangePassword: true,
+          tokenVersion: nextTokenVersion,
+        },
+      );
+      if (!result.affected) {
+        throw new BadRequestException(
+          'Tidak dapat mereset password pengguna yang tidak aktif',
+        );
+      }
+
+      target.mustChangePassword = true;
+      target.tokenVersion = nextTokenVersion;
+      return { temporaryPassword: tempPassword, user: target };
+    });
+
+    return {
+      message:
+        'Password sementara berhasil dibuat. Bagikan secara pribadi kepada pengguna.',
+      temporaryPassword,
+      mustChangePassword: true,
+      user: UserResponseDto.from(user),
+    };
   }
 
   // ------------------------------------------------------- dipakai modul auth
@@ -217,6 +266,7 @@ export class UsersService {
       userId: user.id,
       role: user.role.name as UserRole,
       mustChangePassword: user.mustChangePassword,
+      tokenVersion: user.tokenVersion,
     };
   }
 
@@ -250,23 +300,46 @@ export class UsersService {
     return qb.getOne();
   }
 
-  /** Ganti password milik sendiri. Mengembalikan false bila password saat ini salah. */
+  /**
+   * Ganti password milik sendiri.
+   * Mengembalikan payload sesi baru jika sukses, atau null bila password saat ini salah.
+   */
   async changeOwnPassword(
     userId: string,
     currentPassword: string,
     newPassword: string,
-  ): Promise<boolean> {
-    const user = await this.users
-      .createQueryBuilder('u')
-      .addSelect('u.passwordHash')
-      .where('u.id = :userId', { userId })
-      .getOne();
-    if (!user || !(await comparePassword(currentPassword, user.passwordHash))) return false;
+  ): Promise<{ userId: string; role: UserRole; tokenVersion: number } | null> {
+    return this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(User);
+      const user = await repo
+        .createQueryBuilder('u')
+        .addSelect('u.passwordHash')
+        .leftJoinAndSelect('u.role', 'r')
+        .where('u.id = :userId', { userId })
+        .andWhere('u.deletedAt IS NULL')
+        .andWhere('u.isActive = true')
+        .getOne();
+      if (!user || !(await comparePassword(currentPassword, user.passwordHash))) {
+        return null;
+      }
 
-    user.passwordHash = await hashPassword(newPassword);
-    user.mustChangePassword = false;
-    await this.users.save(user);
-    return true;
+      const passwordHash = await hashPassword(newPassword);
+      const nextTokenVersion = user.tokenVersion + 1;
+      await repo.update(
+        { id: user.id, isActive: true, deletedAt: IsNull() },
+        {
+          passwordHash,
+          mustChangePassword: false,
+          tokenVersion: nextTokenVersion,
+        },
+      );
+
+      return {
+        userId: user.id,
+        role: user.role.name as UserRole,
+        tokenVersion: nextTokenVersion,
+      };
+    });
   }
 
   // ------------------------------------------------------------- helpers

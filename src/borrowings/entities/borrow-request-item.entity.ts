@@ -25,39 +25,39 @@ import { HandoverItem } from '../../handovers/entities/handover-item.entity';
 )
 export class BorrowRequestItem {
   @PrimaryGeneratedColumn('uuid')
-  id: string;
+  id!: string;
 
   @Index()
   @Column({ name: 'request_id', type: 'uuid' })
-  requestId: string;
+  requestId!: string;
 
   @ManyToOne(() => BorrowRequest, (request) => request.items, {
     nullable: false,
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'request_id' })
-  request: Relation<BorrowRequest>;
+  request!: Relation<BorrowRequest>;
 
   @Index()
   @Column({ name: 'item_type_id', type: 'uuid' })
-  itemTypeId: string;
+  itemTypeId!: string;
 
   @ManyToOne(() => ItemType, (itemType) => itemType.borrowRequestItems, {
     nullable: false,
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'item_type_id' })
-  itemType: Relation<ItemType>;
+  itemType!: Relation<ItemType>;
 
   @Column({ name: 'quantity_requested', type: 'integer' })
-  quantityRequested: number;
+  quantityRequested!: number;
 
   @Column({ name: 'quantity_handed_over', type: 'integer', nullable: true })
-  quantityHandedOver: number | null;
+  quantityHandedOver!: number | null;
 
   @Column({ type: 'text', nullable: true })
-  notes: string | null;
+  notes!: string | null;
 
   @OneToMany(() => HandoverItem, (hi) => hi.requestItem)
-  handoverItems: Relation<HandoverItem[]>;
+  handoverItems!: Relation<HandoverItem[]>;
 }

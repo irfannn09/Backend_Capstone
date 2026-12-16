@@ -1,5 +1,5 @@
 import { INestApplication } from '@nestjs/common';
-import * as request from 'supertest';
+import request = require('supertest');
 import { UserRole } from '../src/common/enums';
 import { createTestApp, loginAs, resetDatabase, seedUser } from './utils/test-app';
 
@@ -8,6 +8,7 @@ describe('Master data (e2e)', () => {
   let admin: string;
   let sapras: string;
   let siswa: string;
+  let guru: string;
   const http = () => request(app.getHttpServer());
   const as = (t: string, r: request.Test) => r.set('Authorization', `Bearer ${t}`);
 
@@ -17,9 +18,11 @@ describe('Master data (e2e)', () => {
     await seedUser(app, { role: UserRole.ADMIN, email: 'admin@sekolah.id' });
     await seedUser(app, { role: UserRole.SAPRAS, email: 'sapras@sekolah.id' });
     await seedUser(app, { role: UserRole.SISWA, nis: '1001', className: 'X-A' });
+    await seedUser(app, { role: UserRole.GURU, nik: '3501', subject: 'TIK' });
     admin = await loginAs(app, 'admin@sekolah.id');
     sapras = await loginAs(app, 'sapras@sekolah.id');
     siswa = await loginAs(app, '1001');
+    guru = await loginAs(app, '3501');
   });
   afterAll(async () => app.close());
 
@@ -101,6 +104,13 @@ describe('Master data (e2e)', () => {
       await as(sapras, http().post('/item-types')).send(body).expect(403);
       await as(siswa, http().post('/item-types')).send(body).expect(403);
     });
+    it('hapus kategori/model/ruang hanya ADMIN; SAPRAS & SISWA ditolak (403)', async () => {
+      for (const token of [sapras, siswa]) {
+        await as(token, http().delete(`/item-categories/${categoryId}`)).expect(403);
+        await as(token, http().delete(`/item-types/${itemTypeId}`)).expect(403);
+        await as(token, http().delete(`/locations/${locationId}`)).expect(403);
+      }
+    });
     it('hapus kategori/lokasi/tipe yang masih dipakai -> 409 (data tidak rusak)', async () => {
       await as(admin, http().delete(`/item-categories/${categoryId}`)).expect(409);
       // lokasi dipakai unit
@@ -112,6 +122,27 @@ describe('Master data (e2e)', () => {
     it('itemClass tidak dapat diubah setelah punya unit', async () => {
       await as(admin, http().patch(`/item-types/${itemTypeId}`)).send({ itemClass: 'CONSUMABLE' }).expect(409);
       await as(admin, http().patch(`/item-types/${itemTypeId}`)).send({ unitName: 'buah' }).expect(200);
+    });
+    it('Kunci Inggris tersembunyi dari katalog/pencarian SISWA & GURU, tetap terlihat ADMIN/SAPRAS', async () => {
+      const created = await as(admin, http().post('/item-types'))
+        .send({ categoryId, name: 'Kunci Inggris', itemClass: 'PER_UNIT', unitName: 'buah' })
+        .expect(201);
+      const restrictedId = created.body.id;
+
+      const siswaList = await as(siswa, http().get('/item-types?limit=100')).expect(200);
+      expect(siswaList.body.data.map((t: { name: string }) => t.name)).not.toContain('Kunci Inggris');
+      const guruList = await as(guru, http().get('/item-types?limit=100')).expect(200);
+      expect(guruList.body.data.map((t: { name: string }) => t.name)).not.toContain('Kunci Inggris');
+      const siswaSearch = await as(siswa, http().get('/item-types?search=Kunci')).expect(200);
+      expect(siswaSearch.body.data).toHaveLength(0);
+      expect(siswaSearch.body.meta.total).toBe(0);
+
+      const adminList = await as(admin, http().get('/item-types?search=Kunci')).expect(200);
+      expect(adminList.body.data.map((t: { id: string }) => t.id)).toContain(restrictedId);
+      const saprasList = await as(sapras, http().get('/item-types?search=Kunci')).expect(200);
+      expect(saprasList.body.data.map((t: { id: string }) => t.id)).toContain(restrictedId);
+
+      await as(admin, http().delete(`/item-types/${restrictedId}`)).expect(204);
     });
   });
 });

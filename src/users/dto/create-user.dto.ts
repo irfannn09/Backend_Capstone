@@ -21,13 +21,13 @@ export class CreateUserDto {
   @IsIn(CREATABLE_ROLES, {
     message: 'Role harus salah satu dari: SISWA, GURU, SAPRAS',
   })
-  role: UserRole;
+  role!: UserRole;
 
   @Trim()
   @IsString({ message: 'Nama lengkap harus berupa teks' })
   @IsNotEmpty({ message: 'Nama lengkap tidak boleh kosong' })
   @MaxLength(150, { message: 'Nama lengkap maksimal 150 karakter' })
-  name: string;
+  name!: string;
 
   /** Wajib untuk SAPRAS; opsional untuk SISWA/GURU. */
   @IsOptional()
@@ -40,7 +40,7 @@ export class CreateUserDto {
   @IsString({ message: 'Password harus berupa teks' })
   @MinLength(8, { message: 'Password minimal 8 karakter' })
   @MaxLength(72, { message: 'Password maksimal 72 karakter' })
-  password: string;
+  password!: string;
 
   // --- Profile SISWA ---
   @IsOptional()

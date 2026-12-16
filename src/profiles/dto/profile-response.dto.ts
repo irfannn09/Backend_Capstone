@@ -1,15 +1,15 @@
 import { Profile } from '../entities/profile.entity';
 
 export class ProfileResponseDto {
-  id: string;
-  userId: string;
-  name: string | null;
-  nis: string | null;
-  nik: string | null;
-  className: string | null;
-  subject: string | null;
-  createdAt: Date;
-  updatedAt: Date;
+  id!: string;
+  userId!: string;
+  name!: string | null;
+  nis!: string | null;
+  nik!: string | null;
+  className!: string | null;
+  subject!: string | null;
+  createdAt!: Date;
+  updatedAt!: Date;
 
   static from(profile: Profile): ProfileResponseDto {
     return {

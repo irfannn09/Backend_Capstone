@@ -1,5 +1,5 @@
 import { INestApplication } from '@nestjs/common';
-import * as request from 'supertest';
+import request = require('supertest');
 import { DataSource } from 'typeorm';
 import {
   AvailabilityStatus,

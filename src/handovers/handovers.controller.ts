@@ -5,12 +5,14 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
 } from '@nestjs/common';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { UserRole } from '../common/enums';
 import { AuthenticatedUser } from '../common/interfaces/authenticated-user.interface';
 import { CreateHandoverDto } from './dto/create-handover.dto';
+import { ResolveHandoverBarcodeQueryDto } from './dto/resolve-handover-barcode.dto';
 import { HandoversService } from './handovers.service';
 
 @Controller('handovers')
@@ -26,6 +28,35 @@ export class HandoversController {
     @Body() dto: CreateHandoverDto,
   ) {
     return this.handovers.create(user, dto);
+  }
+
+  /**
+   * Unit yang layak dipilih untuk satu item permintaan. Hanya SAPRAS karena
+   * ini bagian dari operasional penyerahan barang.
+   * Harus dideklarasikan SEBELUM ':id'.
+   */
+  @Get('eligible-units/:requestItemId')
+  @Roles(UserRole.SAPRAS)
+  eligibleUnits(
+    @Param('requestItemId', ParseUUIDPipe) requestItemId: string,
+  ) {
+    return this.handovers.listEligibleUnits(requestItemId);
+  }
+
+  /**
+   * Validasi barcode hasil scan/input manual pada konteks handover.
+   * Tidak mengubah status unit maupun menyelesaikan handover.
+   */
+  @Get('eligible-units/:requestItemId/resolve')
+  @Roles(UserRole.SAPRAS)
+  resolveBarcode(
+    @Param('requestItemId', ParseUUIDPipe) requestItemId: string,
+    @Query() query: ResolveHandoverBarcodeQueryDto,
+  ) {
+    return this.handovers.resolveBarcodeForHandover(
+      requestItemId,
+      query.barcode,
+    );
   }
 
   /**

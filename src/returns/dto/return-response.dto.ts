@@ -3,12 +3,12 @@ import { ReturnRecord } from '../entities/return-record.entity';
 
 /** Representasi return + hasil inspeksi per barang. */
 export class ReturnResponseDto {
-  id: string;
-  requestId: string;
-  returnedBy: string;
-  returnedAt: Date;
-  notes: string | null;
-  items: Array<{
+  id!: string;
+  requestId!: string;
+  returnedBy!: string;
+  returnedAt!: Date;
+  notes!: string | null;
+  items!: Array<{
     id: string;
     handoverItemId: string;
     returnCondition: string;

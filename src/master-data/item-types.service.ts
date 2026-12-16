@@ -13,6 +13,10 @@ import { ItemCategory } from './entities/item-category.entity';
 import { ItemType } from './entities/item-type.entity';
 import { ConsumableStock } from '../inventory/entities/consumable-stock.entity';
 import { InventoryUnit } from '../inventory/entities/inventory-unit.entity';
+import {
+  NON_BORROWABLE_ITEM_TYPE_NAMES,
+  normalizeItemTypeName,
+} from './item-borrowing';
 
 @Injectable()
 export class ItemTypesService {
@@ -30,12 +34,31 @@ export class ItemTypesService {
     return this.findOne(saved.id);
   }
 
-  async findAll(query: ListItemTypesQueryDto): Promise<Paginated<ItemType>> {
+  async findAll(
+    query: ListItemTypesQueryDto,
+    options: { hideNonBorrowable?: boolean } = {},
+  ): Promise<Paginated<ItemType>> {
     const qb = this.repo.createQueryBuilder('t').leftJoinAndSelect('t.category', 'c');
     if (query.categoryId) qb.andWhere('t.categoryId = :cid', { cid: query.categoryId });
     if (query.itemClass) qb.andWhere('t.itemClass = :ic', { ic: query.itemClass });
     if (query.search) {
       qb.andWhere('t.name ILIKE :s', { s: `%${escapeLike(query.search)}%` });
+    }
+    if (options.hideNonBorrowable) {
+      // Filter di query agar total/pagination tetap benar (bukan hanya UI).
+      // Sama dengan aturan validasi peminjaman: nama persis, atau varian
+      // berakhiran spasi + keterangan (mis. "Kunci Inggris 8mm").
+      NON_BORROWABLE_ITEM_TYPE_NAMES.forEach((name, index) => {
+        const normalized = normalizeItemTypeName(name);
+        qb.andWhere(
+          `LOWER(TRIM(t.name)) <> :restrictedExact${index} AND ` +
+            `LOWER(TRIM(t.name)) NOT LIKE :restrictedPrefix${index}`,
+          {
+            [`restrictedExact${index}`]: normalized,
+            [`restrictedPrefix${index}`]: `${normalized} %`,
+          },
+        );
+      });
     }
     qb.orderBy('t.name', 'ASC').skip((query.page - 1) * query.limit).take(query.limit);
     const [data, total] = await qb.getManyAndCount();

@@ -12,20 +12,20 @@ import { ItemType } from './item-type.entity';
 @Entity('item_categories')
 export class ItemCategory {
   @PrimaryGeneratedColumn('uuid')
-  id: string;
+  id!: string;
 
   @Column({ type: 'varchar', length: 150, unique: true })
-  name: string;
+  name!: string;
 
   @Column({ type: 'text', nullable: true })
-  description: string | null;
+  description!: string | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
-  createdAt: Date;
+  createdAt!: Date;
 
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
-  updatedAt: Date;
+  updatedAt!: Date;
 
   @OneToMany(() => ItemType, (itemType) => itemType.category)
-  itemTypes: Relation<ItemType[]>;
+  itemTypes!: Relation<ItemType[]>;
 }

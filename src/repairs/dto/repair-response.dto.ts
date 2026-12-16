@@ -2,17 +2,17 @@ import { RepairRecord } from '../entities/repair-record.entity';
 
 /** Representasi repair record beserta kondisi unit fisik saat ini. */
 export class RepairResponseDto {
-  id: string;
-  inventoryUnitId: string;
-  problemDescription: string;
-  repairStatus: string;
-  startedAt: Date;
-  completedAt: Date | null;
-  repairNotes: string | null;
-  handledBy: string;
-  createdAt: Date;
-  updatedAt: Date;
-  inventoryUnit: {
+  id!: string;
+  inventoryUnitId!: string;
+  problemDescription!: string;
+  repairStatus!: string;
+  startedAt!: Date;
+  completedAt!: Date | null;
+  repairNotes!: string | null;
+  handledBy!: string;
+  createdAt!: Date;
+  updatedAt!: Date;
+  inventoryUnit!: {
     id: string;
     inventoryCode: string;
     barcode: string;

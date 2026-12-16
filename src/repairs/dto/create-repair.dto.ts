@@ -15,13 +15,13 @@ import { Trim } from '../../common/decorators/trim.decorator';
  */
 export class CreateRepairDto {
   @IsUUID('all', { message: 'Unit inventaris harus berupa UUID yang valid' })
-  inventoryUnitId: string;
+  inventoryUnitId!: string;
 
   @Trim()
   @IsString({ message: 'Deskripsi kerusakan harus berupa teks' })
   @IsNotEmpty({ message: 'Deskripsi kerusakan wajib diisi' })
   @MaxLength(1000, { message: 'Deskripsi kerusakan maksimal 1000 karakter' })
-  problemDescription: string;
+  problemDescription!: string;
 
   @IsOptional()
   @Trim()

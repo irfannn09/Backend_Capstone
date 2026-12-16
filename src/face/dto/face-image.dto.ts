@@ -10,5 +10,5 @@ export class FaceImageDto {
   @MaxLength(5_000_000, {
     message: 'Foto wajah terlalu besar (maksimal 5.000.000 karakter)',
   })
-  readonly faceImage: string;
+  readonly faceImage!: string;
 }

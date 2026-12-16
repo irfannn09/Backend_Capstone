@@ -38,18 +38,26 @@ export class JwtAuthGuard implements CanActivate {
     const token = this.extractToken(request);
     if (!token) throw new UnauthorizedException('Token autentikasi tidak ditemukan');
 
-    let payload: { userId?: unknown };
+    let payload: { userId?: unknown; tokenVersion?: unknown };
     try {
       payload = await this.jwt.verifyAsync(token, { algorithms: ['HS256'] });
     } catch {
       throw new UnauthorizedException('Token tidak valid atau sudah kedaluwarsa');
     }
-    if (typeof payload.userId !== 'string' || !isUUID(payload.userId)) {
+    if (
+      typeof payload.userId !== 'string' ||
+      !isUUID(payload.userId) ||
+      typeof payload.tokenVersion !== 'number' ||
+      !Number.isInteger(payload.tokenVersion)
+    ) {
       throw new UnauthorizedException('Token tidak valid atau sudah kedaluwarsa');
     }
 
     const user = await this.users.findAuthUser(payload.userId);
     if (!user) throw new UnauthorizedException('Token tidak valid atau akun tidak aktif');
+    if (payload.tokenVersion !== user.tokenVersion) {
+      throw new UnauthorizedException('Token tidak valid atau sesi telah direset');
+    }
 
     const allowed = this.reflector.getAllAndOverride<boolean>(ALLOW_MUST_CHANGE_PASSWORD_KEY, targets);
     if (user.mustChangePassword && !allowed) {

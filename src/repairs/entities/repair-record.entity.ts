@@ -16,21 +16,21 @@ import { User } from '../../users/entities/user.entity';
 @Entity('repair_records')
 export class RepairRecord {
   @PrimaryGeneratedColumn('uuid')
-  id: string;
+  id!: string;
 
   @Index()
   @Column({ name: 'inventory_unit_id', type: 'uuid' })
-  inventoryUnitId: string;
+  inventoryUnitId!: string;
 
   @ManyToOne(() => InventoryUnit, (unit) => unit.repairRecords, {
     nullable: false,
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'inventory_unit_id' })
-  inventoryUnit: Relation<InventoryUnit>;
+  inventoryUnit!: Relation<InventoryUnit>;
 
   @Column({ name: 'problem_description', type: 'text' })
-  problemDescription: string;
+  problemDescription!: string;
 
   @Column({
     name: 'repair_status',
@@ -38,31 +38,31 @@ export class RepairRecord {
     enum: RepairStatus,
     default: RepairStatus.MENUNGGU_PERBAIKAN,
   })
-  repairStatus: RepairStatus;
+  repairStatus!: RepairStatus;
 
   @Column({ name: 'started_at', type: 'timestamptz', default: () => 'now()' })
-  startedAt: Date;
+  startedAt!: Date;
 
   @Column({ name: 'completed_at', type: 'timestamptz', nullable: true })
-  completedAt: Date | null;
+  completedAt!: Date | null;
 
   @Column({ name: 'repair_notes', type: 'text', nullable: true })
-  repairNotes: string | null;
+  repairNotes!: string | null;
 
   @Index()
   @Column({ name: 'handled_by', type: 'uuid' })
-  handledBy: string;
+  handledBy!: string;
 
   @ManyToOne(() => User, (user) => user.handledRepairs, {
     nullable: false,
     onDelete: 'RESTRICT',
   })
   @JoinColumn({ name: 'handled_by' })
-  handler: Relation<User>;
+  handler!: Relation<User>;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
-  createdAt: Date;
+  createdAt!: Date;
 
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
-  updatedAt: Date;
+  updatedAt!: Date;
 }

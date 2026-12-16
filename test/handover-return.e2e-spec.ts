@@ -1,5 +1,6 @@
 import { INestApplication } from '@nestjs/common';
-import * as request from 'supertest';
+import * as ExcelJS from 'exceljs';
+import request = require('supertest');
 import { DataSource } from 'typeorm';
 import { BorrowExpiryService } from '../src/borrowings/borrow-expiry.service';
 import { BorrowRequestItem } from '../src/borrowings/entities/borrow-request-item.entity';
@@ -355,6 +356,183 @@ describe('Handover & return (e2e)', () => {
       expect(await stockOf(spidol)).toBe(2);
       expect(await requestStatus(request.id)).toBe(BorrowRequestStatus.APPROVED);
     });
+
+    it('eligible-units hanya memuat unit PER_UNIT yang layak pada periode request', async () => {
+      const { request, items } = await seedRequest(
+        BorrowRequestStatus.APPROVED,
+        [{ type: laptop, quantity: 2, units: [lpt1, lpt2] }],
+      );
+
+      const res = await as(
+        tokens.sapras,
+        http().get(`/handovers/eligible-units/${items[0].id}`),
+      ).expect(200);
+
+      expect(res.body).toMatchObject({
+        requestId: request.id,
+        requestItemId: items[0].id,
+        itemTypeId: laptop.id,
+        itemTypeName: 'Laptop',
+        quantityRequested: 2,
+      });
+      const ids = res.body.units.map((unit: { id: string }) => unit.id);
+      expect(ids).toEqual(expect.arrayContaining([lpt1.id, lpt2.id]));
+      expect(ids).not.toContain(prj1.id);
+      expect(res.body.units[0]).toHaveProperty('barcode');
+      expect(res.body.units[0]).toHaveProperty('location.name', 'Gudang');
+
+      // Unit non-layak tidak boleh muncul.
+      await ds.query(
+        `UPDATE inventory_units SET current_condition = 'PERLU_DIPERBAIKI', availability_status = 'REPAIR' WHERE id = $1`,
+        [lpt1.id],
+      );
+      // Unit yang dibooking request lain pada periode overlap juga tidak layak.
+      const other = await seedRequest(BorrowRequestStatus.APPROVED, [
+        { type: laptop, quantity: 1 },
+      ]);
+      await ds.getRepository(ItemBooking).save({
+        inventoryUnitId: lpt2.id,
+        requestId: other.request.id,
+        startAt: request.startAt,
+        endAt: request.endAt,
+        status: BookingStatus.APPROVED,
+        expiresAt: new Date(),
+      });
+
+      const after = await as(
+        tokens.sapras,
+        http().get(`/handovers/eligible-units/${items[0].id}`),
+      ).expect(200);
+      expect(after.body.units).toHaveLength(0);
+    });
+
+    it('scan barcode memvalidasi unit tanpa mengubah status atau menyelesaikan handover', async () => {
+      const { request, items } = await seedRequest(
+        BorrowRequestStatus.APPROVED,
+        [{ type: laptop, quantity: 1, units: [lpt1] }],
+      );
+
+      const res = await as(
+        tokens.sapras,
+        http()
+          .get(`/handovers/eligible-units/${items[0].id}/resolve`)
+          .query({ barcode: lpt1.barcode }),
+      ).expect(200);
+
+      expect(res.body).toMatchObject({
+        requestId: request.id,
+        requestItemId: items[0].id,
+        quantityRequested: 1,
+        unit: {
+          id: lpt1.id,
+          inventoryCode: 'LPT-101',
+          barcode: 'BC-LPT-101',
+          itemType: { id: laptop.id },
+          location: { name: 'Gudang' },
+        },
+      });
+
+      // Scan hanya membaca; status unit dan request tidak berubah.
+      expect(
+        (await ds.getRepository(InventoryUnit).findOneByOrFail({ id: lpt1.id }))
+          .availabilityStatus,
+      ).toBe(AvailabilityStatus.AVAILABLE);
+      expect(await requestStatus(request.id)).toBe(BorrowRequestStatus.APPROVED);
+      expect(await count('handover_records')).toBe(0);
+      expect(await count('item_bookings')).toBe(1); // reservasi kapasitas awal
+    });
+
+    it('scan barcode menolak barcode tak dikenal, tipe salah, non-layak, dan booking overlap', async () => {
+      const { request, items } = await seedRequest(
+        BorrowRequestStatus.APPROVED,
+        [{ type: laptop, quantity: 1, units: [lpt1] }],
+      );
+      const resolve = (barcode: string) =>
+        as(
+          tokens.sapras,
+          http()
+            .get(`/handovers/eligible-units/${items[0].id}/resolve`)
+            .query({ barcode }),
+        );
+
+      const missing = await resolve('BC-TIDAK-ADA').expect(404);
+      expect(missing.body.code).toBe('BARCODE_NOT_FOUND');
+
+      const wrongType = await resolve(prj1.barcode).expect(409);
+      expect(wrongType.body.code).toBe('INVENTORY_UNIT_TYPE_MISMATCH');
+
+      await ds.query(
+        `UPDATE inventory_units SET current_condition = 'PERLU_DIPERBAIKI', availability_status = 'REPAIR' WHERE id = $1`,
+        [lpt1.id],
+      );
+      const repair = await resolve(lpt1.barcode).expect(409);
+      expect(repair.body.code).toBe('UNIT_NOT_USABLE');
+
+      await ds.query(
+        `UPDATE inventory_units SET current_condition = 'LAYAK_PAKAI', availability_status = 'AVAILABLE' WHERE id = $1`,
+        [lpt1.id],
+      );
+      const other = await seedRequest(BorrowRequestStatus.APPROVED, [
+        { type: laptop, quantity: 1 },
+      ]);
+      await ds.getRepository(ItemBooking).save({
+        inventoryUnitId: lpt1.id,
+        requestId: other.request.id,
+        startAt: request.startAt,
+        endAt: request.endAt,
+        status: BookingStatus.APPROVED,
+        expiresAt: new Date(),
+      });
+      const booked = await resolve(lpt1.barcode).expect(409);
+      expect(booked.body.code).toBe('BOOKING_CONFLICT');
+    });
+
+    it('scan barcode menolak unit terarsip dan item CONSUMABLE', async () => {
+      const { items } = await seedRequest(BorrowRequestStatus.APPROVED, [
+        { type: laptop, quantity: 1, units: [lpt1] },
+        { type: spidol, quantity: 1 },
+      ]);
+      const consumableItem = items.find((item) => item.itemTypeId === spidol.id)!;
+
+      await as(
+        tokens.sapras,
+        http()
+          .get(`/handovers/eligible-units/${consumableItem.id}/resolve`)
+          .query({ barcode: lpt1.barcode }),
+      ).expect(409);
+
+      // Unit terarsip tidak dapat dipindai.
+      const location = await ds
+        .getRepository(Location)
+        .findOneByOrFail({ name: 'Gudang' });
+      const archived = await ds.getRepository(InventoryUnit).save({
+        itemTypeId: laptop.id,
+        locationId: location.id,
+        inventoryCode: 'LPT-ARSIP-1',
+        barcode: 'BC-LPT-ARSIP-1',
+        deletedAt: new Date(),
+      });
+      const res = await as(
+        tokens.sapras,
+        http()
+          .get(`/handovers/eligible-units/${items[0].id}/resolve`)
+          .query({ barcode: archived.barcode }),
+      ).expect(404);
+      expect(res.body.code).toBe('BARCODE_NOT_FOUND');
+    });
+
+    it('eligible-units & scan barcode hanya untuk SAPRAS', async () => {
+      const { items } = await seedRequest(BorrowRequestStatus.APPROVED, [
+        { type: laptop, quantity: 1, units: [lpt1] },
+      ]);
+      const path = `/handovers/eligible-units/${items[0].id}`;
+
+      await http().get(path).expect(401);
+      await as(tokens.admin, http().get(path)).expect(403);
+      await as(tokens.siswa, http().get(path)).expect(403);
+      await as(tokens.admin, http().get(`${path}/resolve`).query({ barcode: 'BC-LPT-101' })).expect(403);
+      await as(tokens.sapras, http().get(`${path}/resolve`)).expect(400);
+    });
   });
 
   // ================================================================ RETURN
@@ -613,6 +791,18 @@ describe('Handover & return (e2e)', () => {
       );
       expect(await stockOf(spidol)).toBe(48);
       expect(await count('stock_movements')).toBe(1);
+
+      // Detail handover tetap dapat dibaca untuk pengelompokan tab frontend:
+      // item CONSUMABLE-only tanpa unit fisik, status request tetap HANDED_OVER.
+      const detail = await as(
+        tokens.sapras,
+        http().get(`/handovers/request/${request.id}`),
+      ).expect(200);
+      expect(detail.body.items).toHaveLength(1);
+      expect(detail.body.items[0].itemType.itemClass).toBe(
+        ItemClass.CONSUMABLE,
+      );
+      expect(detail.body.items[0].inventoryUnitId).toBeNull();
     });
 
     it('handover campuran hanya mengembalikan item PER_UNIT tanpa mengubah stok CONSUMABLE', async () => {
@@ -734,6 +924,244 @@ describe('Handover & return (e2e)', () => {
         tokens.sapras,
         http().get(`/inventory-units/${archived.id}`),
       ).expect(404);
+    });
+
+    describe('history unit PER_UNIT', () => {
+      const historyRequest = (unitId: string) =>
+        http().get(`/inventory-units/${unitId}/history`);
+
+      it('menggabungkan pembuatan unit, handover, dan return terbaru dulu', async () => {
+        const { request, handoverItems } = await handedOver([
+          { type: laptop, quantity: 1, units: [lpt1] },
+        ]);
+        await receive(request.id, [
+          {
+            handoverItemId: handoverItems[0].id,
+            returnCondition: ItemCondition.LAYAK_PAKAI,
+          },
+        ]).expect(201);
+
+        const res = await as(
+          tokens.sapras,
+          historyRequest(lpt1.id),
+        ).expect(200);
+
+        expect(res.body.meta).toMatchObject({
+          total: 3,
+          page: 1,
+          limit: 20,
+        });
+        expect(
+          res.body.data.map((event: { type: string }) => event.type),
+        ).toEqual(['RETURN', 'HANDOVER', 'UNIT_CREATED']);
+
+        expect(res.body.data[0]).toMatchObject({
+          type: 'RETURN',
+          conditionBefore: null,
+          conditionAfter: ItemCondition.LAYAK_PAKAI,
+          statusAfter: AvailabilityStatus.AVAILABLE,
+          borrowerName: 'Siswa',
+          officerName: 'Test SAPRAS',
+          reference: request.requestCode,
+        });
+        expect(res.body.data[1]).toMatchObject({
+          type: 'HANDOVER',
+          statusAfter: AvailabilityStatus.BORROWED,
+          borrowerName: 'Siswa',
+          officerName: 'Test SAPRAS',
+          reference: request.requestCode,
+        });
+        expect(new Date(res.body.data[0].occurredAt).getTime()).toBeGreaterThan(
+          new Date(res.body.data[1].occurredAt).getTime(),
+        );
+      });
+
+      it('mendukung filter jenis/tanggal, pagination, dan validasi query', async () => {
+        const { request, handoverItems } = await handedOver([
+          { type: laptop, quantity: 1, units: [lpt1] },
+        ]);
+        await receive(request.id, [
+          {
+            handoverItemId: handoverItems[0].id,
+            returnCondition: ItemCondition.LAYAK_PAKAI,
+          },
+        ]).expect(201);
+
+        const onlyReturn = await as(
+          tokens.sapras,
+          historyRequest(lpt1.id).query({ type: 'RETURN' }),
+        ).expect(200);
+        expect(
+          onlyReturn.body.data.map((event: { type: string }) => event.type),
+        ).toEqual(['RETURN']);
+
+        const paged = await as(
+          tokens.sapras,
+          historyRequest(lpt1.id).query({ page: 2, limit: 1 }),
+        ).expect(200);
+        expect(paged.body.meta).toMatchObject({ total: 3, page: 2, limit: 1 });
+        expect(paged.body.data).toHaveLength(1);
+
+        const today = new Date().toISOString().slice(0, 10);
+        const todayOnly = await as(
+          tokens.sapras,
+          historyRequest(lpt1.id).query({ from: today, to: today }),
+        ).expect(200);
+        expect(todayOnly.body.meta.total).toBe(3);
+
+        await as(
+          tokens.sapras,
+          historyRequest(lpt1.id).query({ type: 'TIDAK_ADA' }),
+        ).expect(400);
+        await as(
+          tokens.sapras,
+          historyRequest(lpt1.id).query({ from: '2026-13-40' }),
+        ).expect(400);
+        await as(
+          tokens.sapras,
+          historyRequest(lpt1.id).query({
+            from: '2026-02-01',
+            to: '2026-01-01',
+          }),
+        ).expect(400);
+      });
+
+      it('mencatat perbaikan: kondisi sebelum/sesudah dan petugas', async () => {
+        const { request, handoverItems } = await handedOver([
+          { type: laptop, quantity: 1, units: [lpt1] },
+        ]);
+        await receive(request.id, [
+          {
+            handoverItemId: handoverItems[0].id,
+            returnCondition: ItemCondition.PERLU_DIPERBAIKI,
+            notes: 'Layar retak',
+          },
+        ]).expect(201);
+
+        const repairs = await as(
+          tokens.sapras,
+          http().get(`/repairs?inventoryUnitId=${lpt1.id}`),
+        ).expect(200);
+        const repairId = repairs.body.data[0].id as string;
+        await as(
+          tokens.sapras,
+          http().post(`/repairs/${repairId}/start`),
+        )
+          .send({})
+          .expect(200);
+        await as(
+          tokens.sapras,
+          http().post(`/repairs/${repairId}/complete`),
+        )
+          .send({ repairNotes: 'Layar diganti' })
+          .expect(200);
+
+        const res = await as(
+          tokens.sapras,
+          historyRequest(lpt1.id).query({ type: 'REPAIR' }),
+        ).expect(200);
+
+        expect(
+          res.body.data.map((event: { type: string }) => event.type),
+        ).toEqual(['REPAIR_COMPLETED', 'REPAIR_STARTED']);
+        expect(res.body.data[0]).toMatchObject({
+          conditionBefore: ItemCondition.PERLU_DIPERBAIKI,
+          conditionAfter: ItemCondition.LAYAK_PAKAI,
+          statusBefore: AvailabilityStatus.REPAIR,
+          statusAfter: AvailabilityStatus.AVAILABLE,
+          officerName: 'Test SAPRAS',
+          notes: 'Layar diganti',
+        });
+        expect(res.body.data[1]).toMatchObject({
+          conditionAfter: ItemCondition.PERLU_DIPERBAIKI,
+          statusAfter: AvailabilityStatus.REPAIR,
+          notes: 'Layar retak',
+        });
+      });
+
+      it('RBAC: ADMIN read-only, ekspor SAPRAS saja, unit arsip 404', async () => {
+        await http().get(`/inventory-units/${lpt1.id}/history`).expect(401);
+        await as(
+          tokens.siswa,
+          http().get(`/inventory-units/${lpt1.id}/history`),
+        ).expect(403);
+        await as(
+          tokens.admin,
+          http().get(`/inventory-units/${lpt1.id}/history`),
+        ).expect(200);
+
+        await http()
+          .get(`/inventory-units/${lpt1.id}/history/export/excel`)
+          .expect(401);
+        await as(
+          tokens.admin,
+          http().get(`/inventory-units/${lpt1.id}/history/export/excel`),
+        ).expect(403);
+        await as(
+          tokens.siswa,
+          http().get(`/inventory-units/${lpt1.id}/history/export/excel`),
+        ).expect(403);
+
+        const exported = await as(
+          tokens.sapras,
+          http()
+            .get(`/inventory-units/${lpt1.id}/history/export/excel`)
+            .buffer(true)
+            .parse((response, callback) => {
+              const chunks: Buffer[] = [];
+              response.on('data', (chunk: Buffer) => chunks.push(chunk));
+              response.on('end', () =>
+                callback(null, Buffer.concat(chunks)),
+              );
+            }),
+        ).expect(200);
+
+        expect(exported.headers['content-type']).toContain(
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        );
+        expect(exported.headers['content-disposition']).toMatch(
+          /attachment; filename="riwayat-unit-LPT-101-\d{8}-\d{6}\.xlsx"/,
+        );
+
+        const workbook = new ExcelJS.Workbook();
+        await workbook.xlsx.load(exported.body as unknown as ExcelJS.Buffer);
+        const sheet = workbook.getWorksheet('Riwayat Unit Inventaris');
+        expect(sheet).toBeDefined();
+        expect((sheet!.getRow(1).values as unknown[]).slice(1)).toEqual([
+          'No',
+          'Nama Barang',
+          'Kode Inventaris',
+          'Barcode',
+          'Tanggal/Waktu (UTC)',
+          'Jenis Aktivitas',
+          'Kondisi Sebelum',
+          'Kondisi Sesudah',
+          'Status Sebelum',
+          'Status Sesudah',
+          'Peminjam',
+          'Petugas',
+          'Lokasi Unit (saat ini)',
+          'Catatan',
+          'Referensi',
+        ]);
+        expect(sheet!.rowCount).toBe(2);
+
+        const archived = await ds.getRepository(InventoryUnit).save({
+          itemTypeId: laptop.id,
+          locationId: lpt1.locationId,
+          inventoryCode: 'LPT-HIST-ARCHIVE',
+          barcode: 'BC-LPT-HIST-ARCHIVE',
+          deletedAt: new Date(),
+        });
+        await as(
+          tokens.sapras,
+          http().get(`/inventory-units/${archived.id}/history`),
+        ).expect(404);
+        await as(
+          tokens.sapras,
+          http().get('/inventory-units/bukan-uuid/history'),
+        ).expect(400);
+      });
     });
   });
 });
